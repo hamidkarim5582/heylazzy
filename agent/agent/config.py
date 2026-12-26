@@ -1,0 +1,60 @@
+"""Settings for the agent, read from environment variables and the repo-root `.env` file.
+
+The bind host is a constant, not a setting: safety rule 6 says the WebSocket binds to
+127.0.0.1 only, so nothing in the environment can change it.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+
+APP_NAME = "HeyLazzy"
+BIND_HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+
+ModelName = Literal["claude", "gemini", "own"]
+MODEL_NAMES: tuple[ModelName, ...] = ("claude", "gemini", "own")
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class Settings:
+    port: int
+    agent_model: ModelName
+    debug_logging: bool
+
+
+def _parse_port(raw: str | None) -> int:
+    if raw is None or raw.strip() == "":
+        return DEFAULT_PORT
+    port = int(raw)
+    if not 1024 <= port <= 65535:
+        raise ValueError(f"AGENT_PORT must be between 1024 and 65535, got {port}")
+    return port
+
+
+def _parse_model(raw: str | None) -> ModelName:
+    value = (raw or "claude").strip().lower()
+    if value not in MODEL_NAMES:
+        raise ValueError(f"AGENT_MODEL must be one of {MODEL_NAMES}, got {value!r}")
+    return value
+
+
+def _parse_bool(raw: str | None) -> bool:
+    return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_settings(env_file: Path | None = None) -> Settings:
+    """Load settings. Real environment variables win over values in `.env`."""
+    load_dotenv(env_file or REPO_ROOT / ".env", override=False)
+    return Settings(
+        port=_parse_port(os.environ.get("AGENT_PORT")),
+        agent_model=_parse_model(os.environ.get("AGENT_MODEL")),
+        debug_logging=_parse_bool(os.environ.get("DEBUG_LOGGING")),
+    )

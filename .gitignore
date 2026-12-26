@@ -1,0 +1,43 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+
+# Node / Electron
+node_modules/
+dist/
+out/
+release/
+*.tsbuildinfo
+
+# Logs, screenshots, audio (safety rule 8: never committed)
+logs/
+*.log
+step_logs/
+screenshots/
+*.png.tmp
+recordings/
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json

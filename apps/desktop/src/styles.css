@@ -1,0 +1,48 @@
+:root {
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  color: #1f2328;
+  background: #f6f8fa;
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  padding: 24px;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-size: 22px;
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.status-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #9a6700;
+}
+
+.status-connected .status-dot {
+  background: #1a7f37;
+}
+
+.status-disconnected .status-dot {
+  background: #cf222e;
+}
+
+.status-hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #59636e;
+}

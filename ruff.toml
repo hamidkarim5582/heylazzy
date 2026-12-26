@@ -1,0 +1,3 @@
+# Lint settings for Python outside the agent package (scripts/, .claude/hooks/, evals/).
+# Same rules as the agent.
+extend = "agent/pyproject.toml"
