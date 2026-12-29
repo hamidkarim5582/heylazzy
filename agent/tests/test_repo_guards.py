@@ -65,6 +65,55 @@ def test_normal_lines_pass(line: str) -> None:
     assert secrets.find_secrets([line]) == []
 
 
+# The six M2 lines that were wrongly blocked: names and code references, not secret values.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "tree_tokens_estimate=capture.tree_tokens_estimate,",
+        'DEV_TOKEN_ENV = "HEYLAZZY_DEV_TOKEN"',
+        "token: this.options.token,",
+        "export const DEV_TOKEN_ENV = 'HEYLAZZY_DEV_TOKEN';",
+        "tokens: result.tree_tokens_estimate,",
+        "tree_tokens_estimate: f.tree_tokens_estimate as number,",
+    ],
+)
+def test_code_references_and_env_var_names_pass(line: str) -> None:
+    assert secrets.find_secrets([line]) == []
+
+
+def _fake(*parts: str) -> str:
+    """Join pieces at test time so this file never holds a secret-looking line itself."""
+    return "".join(parts)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _fake("ANTHROPIC_API", "_KEY=", "sk-ant-", "api03-", "A1b2C3d4E5f6G7h8I9j0K1"),
+        _fake("session_tok", "en = ", '"', "q8Zr2Lm9Xc4Vb7Nn", "1Ks5Wd3Tf6", '"'),
+        _fake("sec", "ret=", "q8Zr2Lm9Xc4Vb7Nn", "1Ks5Wd3Tf6"),
+        _fake(
+            "auth_tok",
+            "en: ",
+            "eyJhbGciOiJIUzI1",
+            "NiJ9",
+            ".",
+            "eyJzdWIiOiIxMjM0",
+            "NTY3ODkwIn0",
+            ".",
+            "dBjftJeZ4CVPmB92",
+            "K27uhbUJU1p1r_wW",
+        ),
+        _fake("auth_tok", "en = ", '"', "header.payload.", "signature", '"'),  # quoted literal
+        _fake("pass", "word = ", "'", "Correct.Horse.", "Battery", "'"),
+        _fake("-----BEGIN OPENSSH ", "PRIVATE KEY-----"),
+        _fake("api_", "key = ", '"', "Zx81Pq7Lm2Nb6Vc4", "Rt9Yu3", '"'),
+    ],
+)
+def test_real_looking_secrets_are_still_blocked(line: str) -> None:
+    assert secrets.find_secrets([line])
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -120,3 +169,44 @@ def test_paths_outside_project_are_blocked(command: str) -> None:
 )
 def test_normal_commands_pass(command: str) -> None:
     assert guard.check(command, PROJECT, PROJECT) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git diff --cached --name-only | Select-String -Pattern "node_modules|\\.venv|/out/"',
+        'Select-String -Path README.md -Pattern "/usr/bin"',
+        'Select-String "/out/" README.md',
+        'grep -rn "/api/v1" src',
+        "grep -rn --include=*.ts /out/ apps",
+        "rg /dist/ apps/desktop",
+        'rg -e "/tmp/x" agent',
+        'findstr /s /i "/out/" *.json',
+        'echo "build output goes to /out/ and /dist/"',
+        'git commit -m "fix /api/ route"',
+        "ls agent 2>/dev/null",
+        "cat README.md > /dev/null",
+    ],
+)
+def test_search_patterns_and_quoted_fragments_are_not_paths(command: str) -> None:
+    assert guard.check(command, PROJECT, PROJECT) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'Get-Content "C:\\Windows\\win.ini"',
+        'cat "/etc/passwd"',
+        "cat /etc/passwd",
+        "grep root /etc/passwd",
+        "Select-String -Pattern x -Path C:\\Windows\\win.ini",
+        'rg secret "C:\\Users\\Public"',
+        'grep -r token "/c/Users/Public"',
+        "ls /out/",
+        'echo "copy to C:\\Temp2\\x"',
+        "cp notes.txt /dev/sda",
+        r"cd ..\..",
+    ],
+)
+def test_real_paths_outside_the_project_are_still_blocked(command: str) -> None:
+    assert guard.check(command, PROJECT, PROJECT) is not None

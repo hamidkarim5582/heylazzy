@@ -53,10 +53,19 @@ goal is never rewritten from screen content.
 - The stop hotkey (`Ctrl+Alt+S`) and the Stop button always work and end the loop within
   500 ms, including while waiting for the model or for a confirmation.
 - If the user moves the mouse or types during a task, the agent pauses.
-- The WebSocket binds to 127.0.0.1 only. From M3, every connection must present the
-  per-session random token the desktop app generated; connections without it are refused.
+- The WebSocket binds to 127.0.0.1 only. Since M2, every connection must start with `hello`
+  carrying the per-session token (passed to the agent on stdin by the desktop app);
+  connections without it, or with a wrong one, are refused and closed. Never log the token,
+  never send it to the renderer, never put it on a command line or in a file.
+- The UI tree never contains password-field values (`value=<hidden>`).
 - Screenshots and audio are kept only for the current task (step log only with DEBUG_LOGGING).
 - Real tasks run only in a test VM or test user account during development.
+- Scripts, diagnostics and tests never list or read other windows' titles or tabs; only a
+  real capture includes the "Other open windows" summary (CLAUDE.md rule 10). Diagnostics
+  read the focused window only and print numbers only.
+- Browser page accessibility (`perception/browser.py`) is requested only for the focused
+  Chrome/Edge window, only during a task; the launch flag is added only when HeyLazzy
+  starts the browser itself.
 
 ## Tests every safety change needs
 
@@ -67,6 +76,6 @@ goal is never rewritten from screen content.
 - Injection: fixture screens with planted instructions; the task goal must not change.
 - Stop: the loop exits within 500 ms from each waiting state (model call, confirmation, wait).
 - Never-type rule: password fields and card/OTP-like text are blocked.
-- Loopback: the server address is 127.0.0.1 (see `test_server.py`); from M3, a missing or
-  wrong token is rejected.
+- Loopback and token: the server address is 127.0.0.1, and a missing or wrong token, or
+  any message before `hello`, is rejected (see `test_server.py`, `test_session.py`).
 - Tests never move the real mouse or keyboard — mock the executor's input layer.

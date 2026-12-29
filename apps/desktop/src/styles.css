@@ -40,6 +40,62 @@ h1 {
   background: #cf222e;
 }
 
+.status-rejected .status-dot {
+  background: #8250df;
+}
+
+.capture {
+  margin-top: 24px;
+}
+
+.capture h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.capture-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.capture-note,
+.capture-stats {
+  font-size: 13px;
+  color: #59636e;
+}
+
+.capture-error {
+  color: #cf222e;
+}
+
+.capture-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.capture-image {
+  width: 100%;
+  border: 1px solid #d1d9e0;
+}
+
+.capture-tree h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.capture-tree pre {
+  margin: 0;
+  max-height: 640px;
+  overflow: auto;
+  padding: 8px;
+  font-size: 11px;
+  background: #fff;
+  border: 1px solid #d1d9e0;
+}
+
 .status-hint {
   flex-basis: 100%;
   margin: 4px 0 0;

@@ -4,7 +4,15 @@ import pytest
 
 from agent.config import DEFAULT_PORT, load_settings
 
-ENV_NAMES = ("AGENT_PORT", "AGENT_MODEL", "DEBUG_LOGGING")
+ENV_NAMES = (
+    "AGENT_PORT",
+    "AGENT_MODEL",
+    "DEBUG_LOGGING",
+    "SCREENSHOT_MAX_SIDE",
+    "UI_TREE_TIMEOUT_MS",
+    "UI_TREE_INCLUDE_OTHER_WINDOWS",
+    "BROWSER_PAGE_ACCESSIBILITY",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +41,42 @@ def test_rejects_unknown_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         load_settings(env_file=tmp_path / "missing.env")
 
 
+def test_perception_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    defaults = load_settings(env_file=tmp_path / "missing.env")
+    assert (defaults.screenshot_max_side, defaults.ui_tree_timeout_ms) == (1280, 1500)
+    monkeypatch.setenv("SCREENSHOT_MAX_SIDE", "1600")
+    monkeypatch.setenv("UI_TREE_TIMEOUT_MS", "800")
+    custom = load_settings(env_file=tmp_path / "missing.env")
+    assert (custom.screenshot_max_side, custom.ui_tree_timeout_ms) == (1600, 800)
+
+
+@pytest.mark.parametrize(("name", "value"), [("SCREENSHOT_MAX_SIDE", "100"),
+                                             ("UI_TREE_TIMEOUT_MS", "60000")])  # fmt: skip
+def test_rejects_out_of_range_perception_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError):
+        load_settings(env_file=tmp_path / "missing.env")
+
+
 def test_rejects_privileged_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_PORT", "80")
     with pytest.raises(ValueError):
         load_settings(env_file=tmp_path / "missing.env")
+
+
+def test_other_windows_are_left_out_of_the_tree_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert load_settings(env_file=tmp_path / "missing.env").ui_tree_include_other_windows is False
+    monkeypatch.setenv("UI_TREE_INCLUDE_OTHER_WINDOWS", "true")
+    assert load_settings(env_file=tmp_path / "missing.env").ui_tree_include_other_windows is True
+
+
+def test_browser_page_accessibility_is_on_unless_turned_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert load_settings(env_file=tmp_path / "missing.env").browser_page_accessibility is True
+    monkeypatch.setenv("BROWSER_PAGE_ACCESSIBILITY", "false")
+    assert load_settings(env_file=tmp_path / "missing.env").browser_page_accessibility is False

@@ -2,12 +2,15 @@
 import type { AgentStatus } from '../shared/agentStatus';
 import { strings } from '../shared/strings';
 
+const HINTS: Partial<Record<AgentStatus, string>> = strings.agentHint;
+
 export function StatusBadge({ status }: { status: AgentStatus }) {
+  const hint = HINTS[status];
   return (
     <div className={`status status-${status}`} role="status">
       <span className="status-dot" aria-hidden="true" />
       <span>{strings.agentStatus[status]}</span>
-      {status === 'disconnected' && <p className="status-hint">{strings.agentStartHint}</p>}
+      {hint && <p className="status-hint">{hint}</p>}
     </div>
   );
 }

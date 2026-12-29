@@ -24,9 +24,30 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     "secret assignment": re.compile(
         r"(?i)\b[\w-]*(?:api[_-]?key|secret|token|password|passwd)[\w-]*\b\s*[:=]\s*"
-        r"['\"]?[A-Za-z0-9_\-+/=.]{16,}"
+        r"(?P<quote>['\"]?)(?P<value>[A-Za-z0-9_\-+/=.]{16,})"
     ),
 }
+ASSIGNMENT = "secret assignment"
+
+# A "secret assignment" whose value is clearly code, not a secret, is not reported:
+# - an unquoted attribute path whose parts are plain words: `capture.tree_tokens_estimate`,
+#   `this.options.token` (no digits, so JWT-style `xxx.yyy.zzz` values still match);
+# - an environment variable *name*: `"HEYLAZZY_DEV_TOKEN"` (capitals and underscores only).
+CODE_PATH = re.compile(r"[A-Za-z_]+(?:\.[A-Za-z_]+)+")
+ENV_VAR_NAME = re.compile(r"[A-Z]+(?:_[A-Z]+)+")
+
+
+def _is_code(match: re.Match[str]) -> bool:
+    value = match.group("value")
+    if ENV_VAR_NAME.fullmatch(value):
+        return True
+    return not match.group("quote") and bool(CODE_PATH.fullmatch(value))
+
+
+def _matches(kind: str, pattern: re.Pattern[str], line: str) -> bool:
+    if kind != ASSIGNMENT:
+        return bool(pattern.search(line))
+    return any(not _is_code(m) for m in pattern.finditer(line))
 
 
 def is_blocked_filename(path: str) -> bool:
@@ -39,7 +60,7 @@ def find_secrets(lines: Iterable[str]) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
     for number, line in enumerate(lines, start=1):
         for kind, pattern in SECRET_PATTERNS.items():
-            if pattern.search(line):
+            if _matches(kind, pattern, line):
                 hits.append((number, kind))
                 break
     return hits

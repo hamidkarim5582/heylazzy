@@ -85,7 +85,8 @@ heylazzy/
 ├── apps/
 │   ├── desktop/                # Electron + React
 │   │   ├── package.json
-│   │   ├── electron/           # main process: main.ts, preload.ts, hotkeys.ts, agentBridge.ts
+│   │   ├── electron/           # main process: main.ts, preload.ts, hotkeys.ts, agentBridge.ts,
+│   │   │                       #   agentProcess.ts (launches the agent, session token)
 │   │   └── src/                # renderer: App.tsx, components/, hooks/, shared/protocol.ts
 │   └── server/                 # Phase 2 cloud proxy (FastAPI) — empty README for now
 ├── agent/
@@ -94,15 +95,18 @@ heylazzy/
 │   │   ├── main.py             # starts the local WebSocket server
 │   │   ├── config.py           # settings from env
 │   │   ├── protocol.py         # message types shared with the desktop app
+│   │   ├── session.py          # session token (stdin / dev env var), constant-time check
 │   │   ├── loop.py             # the agent loop
-│   │   ├── perception/         # screenshot.py, ui_tree.py
+│   │   ├── perception/         # dpi.py, geometry.py, screenshot.py, ui_tree.py, capture.py,
+│   │   │                       #   uia_cache.py, tree_select.py, browser.py, tokens.py, windows.py,
+│   │   │                       #   measure.py
 │   │   ├── actions/            # schema.py (action types), executor.py
 │   │   ├── models/             # base.py (AgentModel), claude.py, gemini.py, own_model.py
 │   │   ├── voice/              # stt.py
 │   │   ├── safety/             # policy.py (risk rules), injection.py
 │   │   ├── prompts/            # system_prompt.md
 │   │   └── logging/            # step_log.py
-│   └── tests/
+│   └── tests/                  # + fixtures/ (fake UI trees as JSON, no real screen data)
 ├── evals/
 │   ├── tasks/                  # one YAML file per test task
 │   └── run_evals.py
@@ -127,16 +131,26 @@ ask the human first.
    on-screen instructions.
 5. **Never type passwords, card numbers or one-time codes.** Ask the user to enter them.
 6. **The WebSocket binds to 127.0.0.1 only.** No remote control of the agent.
-   **Every connection must present a per-session random token** (planned for M3): the
-   desktop app generates a fresh token each time it starts the agent and passes it to the
-   agent process privately (not on the command line, not in a file on disk); the agent rejects
-   any connection or message without the matching token. This stops other programs on the
-   same PC from driving the agent.
+   **Every connection must present a per-session random token** (done in M2): the
+   desktop app generates a fresh 256-bit token each time it starts the agent and passes it
+   privately as the first line of the agent's stdin (never on the command line, never in a
+   file on disk). The first message on a connection must be `hello` with that token; anything
+   else, or a wrong token, is refused and the connection closed (constant-time comparison).
+   The only exception is the development-only manual mode: `HEYLAZZY_DEV_TOKEN` set by hand
+   in both terminals (never in `.env`), ignored by a packaged app. This stops other programs
+   on the same PC from driving the agent or reading the screen through it.
 7. **No secrets in code or Git.** Keys come from `.env`; `.env` is git-ignored.
 8. **Do not store screenshots or audio** beyond the current task, except in the local step
    log when the user turns on debug logging.
 9. **During development, run real tasks only inside a test VM or a test user account,**
    never on the developer's real files.
+10. **Scripts, diagnostics and tests never list or read other windows' titles or tabs.**
+    The only exception is the "Other open windows" summary inside a real capture (the
+    agent's capture and the Capture screen debug view). Tests use saved fixtures. A
+    diagnostic or measurement on a real PC reads only the focused window, prints numbers
+    (and program file names) only, and never prints, saves or sends titles, tabs, tree text
+    or screenshots. Browser tests use a separate "HeyLazzy Test" profile with only the test
+    tab open.
 
 ## Model layer
 
@@ -169,20 +183,25 @@ PowerShell (Windows PowerShell 5.1 has no `&&`; use `;` or separate lines):
 # one-time: enable the Git pre-commit hook
 git config core.hooksPath .githooks
 
-# agent
+# agent (setup + checks)
 cd agent
 py -3.11 -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-python -m agent.main              # run the local agent
 pytest                            # tests
 ruff check . ; mypy agent         # lint + types
+python -m agent.perception.measure --label notepad   # perception timings (numbers only)
 
-# desktop
+# desktop (normal way to run: starts the agent itself with a fresh session token)
 cd apps/desktop
 npm install
-npm run dev                       # run the app
+npm run dev                       # run the app + agent
 npm test ; npm run lint ; npm run typecheck
+
+# manual agent for debugging (dev only; same token in both terminals; see README)
+$env:HEYLAZZY_DEV_TOKEN = "<64 hex chars>"   # never put it in .env
+python -m agent.main              # terminal 1, in agent/
+npm run dev                       # terminal 2, in apps/desktop (connects, does not launch)
 
 # evals
 python evals/run_evals.py         # runs the task suite, prints success rate
@@ -199,7 +218,12 @@ python evals/run_evals.py         # runs the task suite, prints success rate
 
 ## Current phase
 
-Phase 1, Milestone 1 (scaffolding). See `docs/PRD.md` once created.
+Phase 1, Milestone 3 (actions) — next; plan to be agreed. M1 (scaffolding) and M2
+(perception: screenshot, UI tree, Capture screen debug view, session token, Chrome/Edge page
+accessibility) are done. M2 measurements are in `docs/architecture.md`. M3 notes: wire
+`browser.launch_arguments()` into `open_app`; the agent loop (M4) calls
+`PageAccessibility.end_task()` when a task ends. See `docs/PRD.md` and
+`docs/architecture.md`.
 
 ## Open questions
 

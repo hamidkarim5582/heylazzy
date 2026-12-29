@@ -1,0 +1,15 @@
+[
+  {
+    "role": "Window", "name": "Untitled - Notepad", "rect": [-1920, 0, 0, 1080],
+    "children": [
+      {
+        "role": "MenuBar", "name": "Application", "rect": [-1910, 30, -1500, 60],
+        "children": [
+          {"role": "MenuItem", "name": "File", "rect": [-1910, 30, -1870, 60]},
+          {"role": "MenuItem", "name": "Edit", "rect": [-1870, 30, -1830, 60]}
+        ]
+      },
+      {"role": "Document", "name": "Text editor", "value": "Shopping list", "rect": [-1910, 70, -10, 1040], "focused": true}
+    ]
+  }
+]

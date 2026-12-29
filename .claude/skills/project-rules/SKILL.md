@@ -16,13 +16,14 @@ Read `CLAUDE.md` first; this skill adds the how-to detail. Safety rules are in t
 | `agent/agent/config.py` | Settings from env / `.env`; `APP_NAME`, `BIND_HOST` constants |
 | `agent/agent/protocol.py` | Desktop<->agent messages (pydantic) |
 | `agent/agent/loop.py` | Perceive -> decide -> safety -> act -> verify loop |
-| `agent/agent/perception/` | `screenshot.py` (mss + Pillow), `ui_tree.py` (uiautomation) |
+| `agent/agent/session.py` | Session token: from stdin (`--token-stdin`) or dev env var; `tokens_match` |
+| `agent/agent/perception/` | `geometry.py` (coordinate maths), `screenshot.py` (mss + Pillow), `ui_tree.py` (uiautomation, fakeable `ElementSource`), `uia_cache.py` (batched reads), `tree_select.py` (noise filtering, browser UI trimming), `browser.py` (Chrome/Edge page accessibility), `capture.py` (`Perceiver`), `dpi.py`, `measure.py` |
 | `agent/agent/actions/` | `schema.py` (action types + JSON schemas), `executor.py` |
 | `agent/agent/models/` | `base.py` (`AgentModel`), one file per provider |
 | `agent/agent/safety/` | `policy.py` (risk rules), `injection.py` (on-screen instructions) |
 | `agent/agent/logging/` | `step_log.py` — import as `agent.logging.step_log`, never bare `logging` |
 | `agent/tests/` | pytest; `test_policy.py` holds one test per safety rule |
-| `apps/desktop/electron/` | Electron main process: `main.ts`, `preload.ts`, `agentBridge.ts`, `hotkeys.ts` |
+| `apps/desktop/electron/` | Electron main process: `main.ts`, `preload.ts`, `agentBridge.ts` (connection + requests), `agentProcess.ts` (launches the agent, token), `hotkeys.ts` |
 | `apps/desktop/src/` | React renderer: `App.tsx`, `components/`, `hooks/` |
 | `apps/desktop/src/shared/` | Code used by both main and renderer: `protocol.ts`, `ipc.ts`, `strings.ts`, `appInfo.ts` |
 | `evals/tasks/` | One YAML file per eval task |

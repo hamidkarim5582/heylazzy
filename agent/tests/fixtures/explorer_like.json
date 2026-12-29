@@ -1,0 +1,44 @@
+[
+  {
+    "role": "Window", "name": "Documents - File Explorer", "program": "explorer.exe", "rect": [0, 0, 1920, 1040],
+    "children": [
+      {
+        "role": "Pane", "name": "", "rect": [0, 0, 1920, 120],
+        "children": [
+          {"role": "Button", "name": "Back", "rect": [10, 50, 40, 80]},
+          {"role": "Button", "name": "Forward", "rect": [45, 50, 75, 80], "enabled": false},
+          {"role": "Edit", "name": "Address", "value": "C:\\Users\\Test\\Documents", "rect": [300, 50, 1200, 80], "focused": true},
+          {"role": "Button", "name": "", "rect": [1210, 50, 1240, 80]}
+        ]
+      },
+      {
+        "role": "Tree", "name": "Navigation Pane", "rect": [0, 120, 300, 1040],
+        "children": [
+          {"role": "TreeItem", "name": "Desktop", "rect": [10, 130, 290, 160]},
+          {"role": "TreeItem", "name": "Downloads", "rect": [10, 160, 290, 190]},
+          {"role": "TreeItem", "name": "Hidden far below", "rect": [10, 5000, 290, 5030], "offscreen": true}
+        ]
+      },
+      {
+        "role": "List", "name": "Items View", "rect": [300, 120, 1920, 1040],
+        "children": [
+          {"role": "ListItem", "name": "report.pdf", "rect": [300, 150, 360, 180]},
+          {"role": "ListItem", "name": "notes.txt", "rect": [300, 180, 360, 210]},
+          {"role": "ListItem", "name": "zero size", "rect": [400, 400, 400, 400]},
+          {"role": "ListItem", "name": "on another monitor", "rect": [2000, 100, 2100, 130]},
+          {"role": "ListItem", "name": "vanished", "rect": [300, 210, 360, 240], "raises": true}
+        ]
+      }
+    ]
+  },
+  {
+    "role": "Window", "name": "Taskbar", "program": "explorer.exe", "rect": [0, 1040, 1920, 1080],
+    "children": [
+      {"role": "Button", "name": "Start", "rect": [0, 1040, 48, 1080]}
+    ]
+  },
+  {
+    "role": "Window", "name": "Minimized app", "program": "app.exe", "minimized": true, "rect": [-32000, -32000, -31840, -31970], "offscreen": true,
+    "children": [{"role": "Button", "name": "should not appear", "rect": [0, 0, 10, 10]}]
+  }
+]

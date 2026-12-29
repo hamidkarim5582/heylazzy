@@ -1,0 +1,18 @@
+[
+  {
+    "role": "Window", "name": "Sign in - Example - Microsoft Edge", "rect": [0, 0, 1920, 1040],
+    "children": [
+      {"role": "Edit", "name": "Address and search bar", "value": "https://example.test/login", "rect": [200, 10, 1400, 40]},
+      {
+        "role": "Document", "name": "Sign in", "rect": [0, 80, 1920, 1040],
+        "children": [
+          {"role": "Text", "name": "Line one\nline \"two\"\twith tabs", "rect": [100, 100, 600, 130]},
+          {"role": "Edit", "name": "Email", "value": "test@example.test", "rect": [100, 200, 600, 230]},
+          {"role": "Edit", "name": "Password", "value": "hunter2-very-secret", "is_password": true, "rect": [100, 250, 600, 280], "focused": true},
+          {"role": "Button", "name": "Sign in", "rect": [100, 300, 220, 330]},
+          {"role": "Hyperlink", "name": "Forgot password? This link text is deliberately very long so it must be truncated in the output", "rect": [100, 340, 600, 360]}
+        ]
+      }
+    ]
+  }
+]

@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStatus } from '../src/shared/agentStatus';
+import type { CaptureResult } from '../src/shared/protocol';
 import { PROTOCOL_VERSION } from '../src/shared/protocol';
-import { AgentBridge, agentUrl } from './agentBridge';
+import { AgentBridge, agentUrl, clampDelay } from './agentBridge';
 import type { OpenSocket, SocketHandlers } from './agentBridge';
+
+const TOKEN = 'a'.repeat(64);
 
 interface FakeSocket {
   url: string;
@@ -26,15 +29,17 @@ function setup(): { bridge: AgentBridge; sockets: FakeSocket[]; statuses: AgentS
   };
   const bridge = new AgentBridge({
     url: 'ws://127.0.0.1:8765',
+    token: TOKEN,
     onStatus: (status) => statuses.push(status),
     openSocket,
     minRetryMs: 100,
     maxRetryMs: 400,
+    captureTimeoutMs: 1000,
   });
   return { bridge, sockets, statuses };
 }
 
-const ack = JSON.stringify({ type: 'hello_ack', agent_version: '0.1.0', protocol_version: 1 });
+const ack = JSON.stringify({ type: 'hello_ack', agent_version: '0.1.0', protocol_version: 2 });
 
 function socketAt(sockets: FakeSocket[], index: number): FakeSocket {
   const socket = sockets[index];
@@ -42,7 +47,44 @@ function socketAt(sockets: FakeSocket[], index: number): FakeSocket {
   return socket;
 }
 
-describe('agentUrl', () => {
+function connected(): ReturnType<typeof setup> & { socket: FakeSocket } {
+  const ctx = setup();
+  ctx.bridge.start();
+  const socket = socketAt(ctx.sockets, 0);
+  socket.handlers.onOpen();
+  socket.handlers.onMessage(ack);
+  return { ...ctx, socket };
+}
+
+function lastSent(socket: FakeSocket): Record<string, unknown> {
+  return JSON.parse(socket.sent.at(-1) ?? '{}') as Record<string, unknown>;
+}
+
+function captureResult(id: number): CaptureResult {
+  return {
+    type: 'capture_result',
+    id,
+    screenshot_png_base64: 'iVBORw0KGgo=',
+    geometry: {
+      monitor_left: 0,
+      monitor_top: 0,
+      monitor_width: 1920,
+      monitor_height: 1080,
+      image_width: 1280,
+      image_height: 720,
+      scale_x: 2 / 3,
+      scale_y: 2 / 3,
+    },
+    tree_text: '# 0 elements',
+    tree_status: 'complete',
+    element_count: 0,
+    tree_tokens_estimate: 4,
+    screenshot_ms: 10,
+    tree_ms: 20,
+  };
+}
+
+describe('agentUrl and clampDelay', () => {
   it('always uses loopback', () => {
     expect(agentUrl('9000')).toBe('ws://127.0.0.1:9000');
   });
@@ -50,6 +92,13 @@ describe('agentUrl', () => {
     expect(agentUrl(undefined)).toBe('ws://127.0.0.1:8765');
     expect(agentUrl('80')).toBe('ws://127.0.0.1:8765');
     expect(agentUrl('abc')).toBe('ws://127.0.0.1:8765');
+  });
+  it('clamps capture delays', () => {
+    expect(clampDelay(-5)).toBe(0);
+    expect(clampDelay(3000)).toBe(3000);
+    expect(clampDelay(999_999)).toBe(10_000);
+    expect(clampDelay('3000')).toBe(0);
+    expect(clampDelay(Number.NaN)).toBe(0);
   });
 });
 
@@ -61,17 +110,14 @@ describe('AgentBridge', () => {
     vi.useRealTimers();
   });
 
-  it('sends hello on open and reports connected after hello_ack', () => {
-    const { bridge, sockets, statuses } = setup();
-    bridge.start();
-    const socket = socketAt(sockets, 0);
-    socket.handlers.onOpen();
+  it('sends hello with the session token and reports connected after hello_ack', () => {
+    const { bridge, socket, statuses } = connected();
     expect(JSON.parse(socket.sent[0] ?? '')).toEqual({
       type: 'hello',
       client: 'desktop',
       protocol_version: PROTOCOL_VERSION,
+      token: TOKEN,
     });
-    socket.handlers.onMessage(ack);
     expect(bridge.getStatus()).toBe('connected');
     expect(statuses).toEqual(['connected']);
   });
@@ -85,10 +131,18 @@ describe('AgentBridge', () => {
     expect(bridge.getStatus()).toBe('connecting');
   });
 
-  it('answers ping with pong', () => {
-    const { bridge, sockets } = setup();
+  it('reports rejected when the agent refuses the token, and keeps that status on close', () => {
+    const { bridge, sockets, statuses } = setup();
     bridge.start();
     const socket = socketAt(sockets, 0);
+    socket.handlers.onMessage(JSON.stringify({ type: 'error', code: 'unauthorized' }));
+    socket.handlers.onClose();
+    expect(bridge.getStatus()).toBe('rejected');
+    expect(statuses).toEqual(['rejected']);
+  });
+
+  it('answers ping with pong', () => {
+    const { socket } = connected();
     socket.handlers.onMessage(JSON.stringify({ type: 'ping', id: 3 }));
     expect(socket.sent).toContain(JSON.stringify({ type: 'pong', id: 3 }));
   });
@@ -118,5 +172,50 @@ describe('AgentBridge', () => {
     socket.handlers.onClose();
     vi.advanceTimersByTime(10_000);
     expect(sockets).toHaveLength(1);
+  });
+
+  describe('captureScreen', () => {
+    it('refuses when not connected', async () => {
+      const { bridge } = setup();
+      await expect(bridge.captureScreen(0)).resolves.toEqual({ ok: false, error: 'not_connected' });
+    });
+
+    it('sends a capture_request and resolves with the matching result', async () => {
+      const { bridge, socket } = connected();
+      const pending = bridge.captureScreen(3000);
+      const request = lastSent(socket);
+      expect(request).toMatchObject({ type: 'capture_request', delay_ms: 3000 });
+      const id = request.id as number;
+      socket.handlers.onMessage(JSON.stringify(captureResult(id + 100)));
+      socket.handlers.onMessage(JSON.stringify(captureResult(id)));
+      await expect(pending).resolves.toEqual({ ok: true, result: captureResult(id) });
+    });
+
+    it('maps an agent error with the request id to capture_failed', async () => {
+      const { bridge, socket } = connected();
+      const pending = bridge.captureScreen(0);
+      const id = lastSent(socket).id as number;
+      socket.handlers.onMessage(JSON.stringify({ type: 'error', code: 'capture_failed', id }));
+      await expect(pending).resolves.toEqual({ ok: false, error: 'capture_failed' });
+    });
+
+    it('times out after the delay plus the capture timeout', async () => {
+      const { bridge } = connected();
+      const pending = bridge.captureScreen(2000);
+      vi.advanceTimersByTime(2999);
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      vi.advanceTimersByTime(1);
+      await expect(pending).resolves.toEqual({ ok: false, error: 'timeout' });
+    });
+
+    it('fails pending captures when the connection drops', async () => {
+      const { bridge, socket } = connected();
+      const pending = bridge.captureScreen(0);
+      socket.handlers.onClose();
+      await expect(pending).resolves.toEqual({ ok: false, error: 'disconnected' });
+    });
   });
 });

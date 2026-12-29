@@ -1,0 +1,58 @@
+[
+  {
+    "role": "Window", "name": "Example Domain - Test", "program": "chrome.exe", "rect": [0, 0, 1920, 1040],
+    "children": [
+      {"role": "TitleBar", "name": "", "rect": [0, 0, 1920, 30], "children": [
+        {"role": "Button", "name": "Minimise", "rect": [1780, 0, 1825, 30]},
+        {"role": "Button", "name": "Close", "rect": [1875, 0, 1920, 30]}
+      ]},
+      {"role": "Tab", "name": "", "rect": [0, 0, 1700, 40], "children": [
+        {"role": "TabItem", "name": "Example Domain", "rect": [10, 5, 250, 40], "children": [
+          {"role": "Text", "name": "Example Domain", "rect": [40, 10, 200, 35]},
+          {"role": "Button", "name": "Close tab", "rect": [225, 12, 245, 32]}
+        ]},
+        {"role": "TabItem", "name": "Second test tab", "rect": [250, 5, 490, 40], "children": [
+          {"role": "Button", "name": "Close tab", "rect": [465, 12, 485, 32]}
+        ]},
+        {"role": "Button", "name": "New tab", "rect": [495, 10, 525, 38]}
+      ]},
+      {"role": "ToolBar", "name": "", "rect": [0, 40, 1920, 80], "children": [
+        {"role": "Button", "name": "Back", "rect": [5, 45, 35, 75]},
+        {"role": "Button", "name": "Forward", "rect": [40, 45, 70, 75], "enabled": false},
+        {"role": "Button", "name": "Reload", "rect": [75, 45, 105, 75]},
+        {"role": "Group", "name": "", "rect": [110, 42, 1600, 78], "children": [
+          {"role": "Button", "name": "View site information", "rect": [115, 47, 140, 73]},
+          {"role": "Edit", "name": "Address and search bar", "value": "example.com", "rect": [145, 45, 1550, 75], "focused": true},
+          {"role": "Button", "name": "Bookmark this tab", "rect": [1555, 47, 1590, 73]}
+        ]},
+        {"role": "Group", "name": "", "rect": [1610, 42, 1800, 78], "children": [
+          {"role": "Button", "name": "Extensions", "rect": [1615, 45, 1645, 75]}
+        ]},
+        {"role": "Button", "name": "Main menu", "rect": [1880, 45, 1910, 75]}
+      ]},
+      {"role": "ToolBar", "name": "Bookmarks", "rect": [0, 80, 1920, 110], "children": [
+        {"role": "Button", "name": "Bookmark one", "rect": [5, 82, 120, 108]},
+        {"role": "Button", "name": "Bookmark two", "rect": [125, 82, 240, 108]},
+        {"role": "Button", "name": "Bookmark three", "rect": [245, 82, 360, 108]}
+      ]},
+      {"role": "Document", "name": "Example Domain", "rect": [0, 110, 1920, 1040], "children": [
+        {"role": "Text", "name": "Example Domain", "rect": [100, 150, 500, 190]},
+        {"role": "Text", "name": " | ", "rect": [510, 150, 520, 190]},
+        {"role": "Group", "name": "", "rect": [100, 200, 900, 300], "children": [
+          {"role": "Text", "name": "This domain is for use in examples.", "rect": [100, 200, 900, 230]},
+          {"role": "Hyperlink", "name": "More information...", "rect": [100, 240, 300, 260], "children": [
+            {"role": "Text", "name": "More information...", "rect": [100, 240, 300, 260]}
+          ]}
+        ]},
+        {"role": "List", "name": "", "rect": [100, 320, 900, 400], "children": [
+          {"role": "ListItem", "name": "", "rect": [100, 320, 900, 350], "children": [
+            {"role": "Hyperlink", "name": "First link", "rect": [120, 320, 300, 350]}
+          ]},
+          {"role": "ListItem", "name": "Second item", "rect": [100, 360, 900, 390], "children": [
+            {"role": "Text", "name": "Second item", "rect": [100, 360, 300, 390]}
+          ]}
+        ]}
+      ]}
+    ]
+  }
+]
