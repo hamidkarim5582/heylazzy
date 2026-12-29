@@ -15,6 +15,7 @@ from agent.perception.ui_tree import LEAF_ROLES, ElementSource, build_tree
 from agent.perception.uia_cache import (
     CACHED_PROPERTIES,
     IS_OFFSCREEN_PROPERTY,
+    RUNTIME_ID_PROPERTY,
     TREE_SCOPE_CHILDREN,
     VALUE_VALUE_PROPERTY,
     CachedElement,
@@ -62,6 +63,10 @@ class FakeCom:
         self.CachedIsEnabled = spec.get("enabled", True)
         self.CachedHasKeyboardFocus = spec.get("focused", False)
         self.CachedIsPassword = spec.get("is_password", False)
+
+    def GetCachedPropertyValue(self, property_id: int) -> object:
+        assert property_id == RUNTIME_ID_PROPERTY
+        return self.spec.get("runtime_id")  # None: this provider has no ids
 
     def _call(self, name: str) -> None:
         self.calls[name] += 1
@@ -172,6 +177,18 @@ def test_window_falls_back_when_its_own_cache_cannot_be_built() -> None:
     roots = cached_roots("notepad_like.json", calls, fail="refresh")
     assert isinstance(roots[0], FakeElement)
     assert calls["fallback"] == 1
+
+
+def test_listed_elements_keep_what_an_action_needs_to_find_them_again() -> None:
+    calls, automation = Calls(), FakeAutomation()
+    button = {"role": "Button", "name": "Go", "rect": [0, 0, 100, 50], "runtime_id": [42, 7]}
+    window = {"role": "Window", "name": "W", "rect": [0, 0, 500, 500], "children": [button]}
+    batch = UiaBatch(automation, CONTROL_TYPE_NAMES)
+    root = CachedElement.for_window(FakeCom(window, calls), batch, plain)
+    listed = build_tree([root], PRIMARY, handles=[99]).elements
+    assert [(e.id, e.name, e.runtime_id, e.rect, e.window) for e in listed] == [
+        (1, "W", (), (0, 0, 500, 500), 99), (2, "Go", (42, 7), (0, 0, 100, 50), 99),
+    ]  # fmt: skip
 
 
 def test_unknown_control_type_is_listed_as_custom() -> None:

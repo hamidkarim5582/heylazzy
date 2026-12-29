@@ -37,7 +37,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from agent.perception.browser import domain_of, is_browser
@@ -83,6 +83,7 @@ class ElementInfo:
     focused: bool
     offscreen: bool
     is_password: bool
+    runtime_id: tuple[int, ...] = ()  # UI Automation's id, to find the element again (M3)
 
 
 class ElementSource(Protocol):
@@ -102,6 +103,7 @@ class WindowSummary:
 class OtherWindow:
     summary: WindowSummary
     source: ElementSource
+    handle: int = 0
 
 
 @dataclass(frozen=True)
@@ -111,6 +113,24 @@ class DesktopWindows:
     focused: ElementSource | None
     others: Sequence[OtherWindow] = ()
     focused_program: str | None = None
+    focused_handle: int = 0
+
+
+@dataclass(frozen=True)
+class TreeElement:
+    """One listed element, kept so an action can find it again by its id.
+
+    No live handle: UI Automation objects only work in the thread that created them.
+    """
+
+    id: int
+    role: str
+    name: str
+    box: Rect  # screenshot pixels
+    rect: Rect  # screen pixels
+    runtime_id: tuple[int, ...]
+    in_page: bool
+    window: int  # handle of the top-level window
 
 
 @dataclass(frozen=True)
@@ -125,6 +145,9 @@ class TreeResult:
     listed_roles: tuple[tuple[str, str], ...] = ()
     dropped: tuple[tuple[str, int], ...] = ()
     page_domain: str | None = None  # browser page's domain only, for test runs (measure.py)
+    elements: tuple[TreeElement, ...] = ()
+    window: int = 0  # handle of the focused top-level window
+    program: str | None = None  # its program file name
 
 
 @dataclass(frozen=True)
@@ -133,6 +156,8 @@ class _Picked:
     depth: int
     info: ElementInfo
     box: Rect
+    in_page: bool = False
+    window: int = 0
 
 
 def _clean(text: str) -> str:
@@ -208,6 +233,21 @@ def render(
         listed_roles=listed_roles,
         dropped=dropped,
         page_domain=page_domain,
+        elements=tuple(_element(n, p) for n, p in enumerate(ordered, start=1)),
+    )
+
+
+def _element(number: int, picked: _Picked) -> TreeElement:
+    info = picked.info
+    return TreeElement(
+        id=number,
+        role=info.role,
+        name=info.name,
+        box=picked.box,
+        rect=info.rect,
+        runtime_id=info.runtime_id,
+        in_page=picked.in_page,
+        window=picked.window,
     )
 
 
@@ -291,6 +331,7 @@ def build_tree(
     geometry: ScreenGeometry,
     *,
     others: Sequence[WindowSummary] = (),
+    handles: Sequence[int] = (),
     browser: bool = False,
     filter_noise: bool = True,
     max_elements: int = DEFAULT_MAX_ELEMENTS,
@@ -299,7 +340,8 @@ def build_tree(
 ) -> TreeResult:
     """Walk `roots` breadth-first, one after the other, and render the compact text.
 
-    `others` are summary lines for windows that are not walked (or walked as later roots).
+    `others` are summary lines for windows that are not walked (or walked as later roots);
+    `handles` are the window handles of `roots`.
     Elements outside their window, or outside the visible area of a web page / document,
     are skipped; `tree_select` decides which of the rest are listed. With `browser`, the
     browser UI is trimmed and a note says when no page content could be read.
@@ -317,10 +359,16 @@ def build_tree(
         status = "limit"
     keep = set(chosen)
     picked = [
-        _Picked(path=nodes[i].path, depth=_depth(nodes, i, keep), info=nodes[i].info,
-                box=nodes[i].box)
+        _Picked(
+            path=nodes[i].path,
+            depth=_depth(nodes, i, keep),
+            info=nodes[i].info,
+            box=nodes[i].box,
+            in_page=nodes[i].in_page,
+            window=handles[nodes[i].path[0]] if nodes[i].path[0] < len(handles) else 0,
+        )
         for i in chosen
-    ]  # fmt: skip
+    ]
     page_elements = sum(nodes[i].in_page for i in chosen)
     return render(
         picked,
@@ -355,18 +403,22 @@ def walk_windows(
     """The focused window's elements (plus the others' when asked) and a line per other window."""
     others = list(windows.others[:MAX_OTHER_WINDOWS])
     roots: list[ElementSource] = [] if windows.focused is None else [windows.focused]
+    handles = [windows.focused_handle] if roots else []
     if include_other_windows:
         roots += [window.source for window in others]
-    return build_tree(
+        handles += [window.handle for window in others]
+    result = build_tree(
         roots,
         geometry,
         others=[window.summary for window in others],
+        handles=handles,
         browser=is_browser(windows.focused_program),
         filter_noise=filter_noise,
         max_elements=max_elements,
         deadline=deadline,
         clock=clock,
     )
+    return replace(result, window=windows.focused_handle, program=windows.focused_program)
 
 
 # --- Real UI Automation adapter -------------------------------------------------------
@@ -400,7 +452,14 @@ class UiaElement:
             focused=bool(c.HasKeyboardFocus),
             offscreen=False,
             is_password=is_password,
+            runtime_id=self._runtime_id(),
         )
+
+    def _runtime_id(self) -> tuple[int, ...]:
+        try:
+            return tuple(int(part) for part in self._control.GetRuntimeId() or ())
+        except Exception:  # some providers have none; role, name and place are used instead
+            return ()
 
     def _value(self) -> str | None:
         import uiautomation as auto
@@ -464,8 +523,13 @@ def desktop_windows(*, use_cache: bool = True, include_summaries: bool = True) -
             continue
         summary = _summary(window)
         if summary is not None:
-            others.append(OtherWindow(summary=summary, source=source(window)))
-    return DesktopWindows(focused=focused, others=others, focused_program=focused_program)
+            others.append(OtherWindow(summary, source(window), window.NativeWindowHandle))
+    return DesktopWindows(
+        focused=focused,
+        others=others,
+        focused_program=focused_program,
+        focused_handle=focused_handle,
+    )
 
 
 @contextlib.contextmanager

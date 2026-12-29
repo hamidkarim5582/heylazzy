@@ -7,7 +7,9 @@ The bind host is a constant, not a setting: safety rule 6 says the WebSocket bin
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -36,6 +38,7 @@ class Settings:
     ui_tree_timeout_ms: int = DEFAULT_UI_TREE_TIMEOUT_MS
     ui_tree_include_other_windows: bool = False
     browser_page_accessibility: bool = True
+    browser_profiles: Mapping[str, str] = field(default_factory=dict)  # app -> profile folder
 
 
 def _parse_int(name: str, raw: str | None, default: int, low: int, high: int) -> int:
@@ -64,6 +67,29 @@ def _parse_bool(raw: str | None, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+BROWSER_APPS = ("chrome", "edge")
+_PROFILE_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
+
+
+def _parse_browser_profiles(raw: str | None) -> dict[str, str]:
+    """`Profile 3` for both browsers, or `chrome:Profile 3, edge:Profile 1`. Empty: none."""
+    text = (raw or "").strip().strip('"')
+    if not text:
+        return {}
+    if ":" not in text:
+        pairs = [(app, text) for app in BROWSER_APPS]
+    else:
+        parts = (part.partition(":") for part in text.split(","))
+        pairs = [(app.strip().lower(), folder.strip()) for app, _, folder in parts]
+    for app, folder in pairs:
+        if app not in BROWSER_APPS or not _PROFILE_FOLDER.fullmatch(folder):
+            raise ValueError(
+                "BROWSER_PROFILE_DIRECTORY must be a profile folder name such as 'Profile 3', "
+                "or 'chrome:Profile 3, edge:Profile 1' (a name, not a path)"
+            )
+    return dict(pairs)
+
+
 def load_settings(env_file: Path | None = None) -> Settings:
     """Load settings. Real environment variables win over values in `.env`."""
     load_dotenv(env_file or REPO_ROOT / ".env", override=False)
@@ -89,4 +115,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         browser_page_accessibility=_parse_bool(
             os.environ.get("BROWSER_PAGE_ACCESSIBILITY"), default=True
         ),
+        browser_profiles=_parse_browser_profiles(os.environ.get("BROWSER_PROFILE_DIRECTORY")),
     )

@@ -44,6 +44,7 @@ IS_ENABLED_PROPERTY = 30010
 HAS_KEYBOARD_FOCUS_PROPERTY = 30008
 IS_PASSWORD_PROPERTY = 30019
 VALUE_VALUE_PROPERTY = 30045
+RUNTIME_ID_PROPERTY = 30000
 
 CACHED_PROPERTIES = (
     CONTROL_TYPE_PROPERTY,
@@ -53,6 +54,7 @@ CACHED_PROPERTIES = (
     IS_ENABLED_PROPERTY,
     HAS_KEYBOARD_FOCUS_PROPERTY,
     IS_PASSWORD_PROPERTY,
+    RUNTIME_ID_PROPERTY,
 )
 
 
@@ -96,6 +98,13 @@ class UiaBatch:
 
     def role(self, control_type: int) -> str:
         return self._control_type_names.get(control_type, "Custom").removesuffix("Control")
+
+
+def cached_runtime_id(element: ComElement) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in element.GetCachedPropertyValue(RUNTIME_ID_PROPERTY))
+    except Exception:  # not every provider has one
+        return ()
 
 
 def _plain(element: ComElement) -> ElementSource:
@@ -148,6 +157,7 @@ class CachedElement:
             focused=bool(e.CachedHasKeyboardFocus),
             offscreen=False,
             is_password=is_password,
+            runtime_id=cached_runtime_id(e),
         )
 
     def _value(self) -> str | None:

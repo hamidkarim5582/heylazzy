@@ -59,7 +59,7 @@ Electron app (TypeScript + React)          Python agent (local process)
 | Agent | Python 3.11+, `asyncio`, `websockets` |
 | Screenshot | `mss` (downscale with Pillow before sending to the model) |
 | Accessibility tree | `uiautomation` (Windows UI Automation) |
-| Mouse & keyboard | `pyautogui` (+ UI Automation `Invoke` when an element is known) |
+| Mouse & keyboard | UI Automation patterns when an element is known; else `pyautogui` for the mouse and Win32 `SendInput` for keys and text (works with any keyboard layout and Urdu) |
 | Main model | Claude Sonnet 5.5 via the Anthropic API with the computer-use tool (model id `claude-sonnet-5-5`; check Anthropic's docs for the current computer-use tool version string) |
 | Backup model | Gemini Flash with computer use, behind the same interface |
 | Speech-to-text | Deepgram streaming (verify Urdu support; fallback: a Whisper-based API) |
@@ -86,7 +86,9 @@ heylazzy/
 │   ├── desktop/                # Electron + React
 │   │   ├── package.json
 │   │   ├── electron/           # main process: main.ts, preload.ts, hotkeys.ts, agentBridge.ts,
-│   │   │                       #   agentProcess.ts (launches the agent, session token)
+│   │   │                       #   agentProcess.ts (launches the agent, session token),
+│   │   │                       #   runControls.ts (run/stop/confirm), overlayWindow.ts,
+│   │   │                       #   overlayClicks.ts (clicks without taking focus)
 │   │   └── src/                # renderer: App.tsx, components/, hooks/, shared/protocol.ts
 │   └── server/                 # Phase 2 cloud proxy (FastAPI) — empty README for now
 ├── agent/
@@ -100,10 +102,12 @@ heylazzy/
 │   │   ├── perception/         # dpi.py, geometry.py, screenshot.py, ui_tree.py, capture.py,
 │   │   │                       #   uia_cache.py, tree_select.py, browser.py, tokens.py, windows.py,
 │   │   │                       #   measure.py
-│   │   ├── actions/            # schema.py (action types), executor.py
+│   │   ├── actions/            # schema.py (action types), executor.py, runner.py (confirm, stop,
+│   │   │                       #   pause), control.py, targets.py, screen.py, input.py, apps.py,
+│   │   │                       #   user_input.py (hooks), hook_check.py
 │   │   ├── models/             # base.py (AgentModel), claude.py, gemini.py, own_model.py
 │   │   ├── voice/              # stt.py
-│   │   ├── safety/             # policy.py (risk rules), injection.py
+│   │   ├── safety/             # policy.py (risk rules), secrets_guard.py, injection.py (M4)
 │   │   ├── prompts/            # system_prompt.md
 │   │   └── logging/            # step_log.py
 │   └── tests/                  # + fixtures/ (fake UI trees as JSON, no real screen data)
@@ -139,11 +143,15 @@ ask the human first.
    The only exception is the development-only manual mode: `HEYLAZZY_DEV_TOKEN` set by hand
    in both terminals (never in `.env`), ignored by a packaged app. This stops other programs
    on the same PC from driving the agent or reading the screen through it.
-7. **No secrets in code or Git.** Keys come from `.env`; `.env` is git-ignored.
+7. **No secrets in code or Git.** Keys come from `.env`; `.env` is git-ignored. Never put a
+   real key as a default or fallback value in code; if a key is missing, fail with a clear
+   error instead.
 8. **Do not store screenshots or audio** beyond the current task, except in the local step
    log when the user turns on debug logging.
-9. **During development, run real tasks only inside a test VM or a test user account,**
-   never on the developer's real files.
+9. **Live runs during development.** Manual debug actions (M3) may run on the developer's
+   account limited to Notepad and the test folder (`Documents\heylazzy-test`); any run where
+   the AI chooses actions (M4+) must use a separate Windows account or a VM. Never on the
+   developer's real files.
 10. **Scripts, diagnostics and tests never list or read other windows' titles or tabs.**
     The only exception is the "Other open windows" summary inside a real capture (the
     agent's capture and the Capture screen debug view). Tests use saved fixtures. A
@@ -191,6 +199,7 @@ pip install -e ".[dev]"
 pytest                            # tests
 ruff check . ; mypy agent         # lint + types
 python -m agent.perception.measure --label notepad   # perception timings (numbers only)
+python -m agent.actions.hook_check                   # is the input hook allowed? (counts only)
 
 # desktop (normal way to run: starts the agent itself with a fresh session token)
 cd apps/desktop
@@ -218,12 +227,16 @@ python evals/run_evals.py         # runs the task suite, prints success rate
 
 ## Current phase
 
-Phase 1, Milestone 3 (actions) — next; plan to be agreed. M1 (scaffolding) and M2
-(perception: screenshot, UI tree, Capture screen debug view, session token, Chrome/Edge page
-accessibility) are done. M2 measurements are in `docs/architecture.md`. M3 notes: wire
-`browser.launch_arguments()` into `open_app`; the agent loop (M4) calls
-`PageAccessibility.end_task()` when a task ends. See `docs/PRD.md` and
-`docs/architecture.md`.
+Phase 1, Milestone 4 (model + loop) — next; plan to be agreed. M1 (scaffolding), M2
+(perception) and M3 (actions + safety) are done; the M3 live tests by hand (README, "Testing
+actions by hand") all passed on 2026-12-29.
+
+M4 must have, **before the model's first live run**:
+- `safety/injection.py` finished and tested (moved from M3);
+- a separate Windows account or VM (rule 9), with setup steps given to the user.
+
+M4 notes: the agent loop runs its actions through `ActionRunner` and calls
+`PageAccessibility.end_task()` when a task ends. See `docs/PRD.md` and `docs/architecture.md`.
 
 ## Open questions
 

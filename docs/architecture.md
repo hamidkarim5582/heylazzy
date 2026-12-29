@@ -28,6 +28,11 @@ Electron app (TypeScript + React)          Python agent (local process)
 - `electron/agentBridge.ts` — WebSocket client to `ws://127.0.0.1:<AGENT_PORT>`. Sends
   `hello` with the token, waits for `hello_ack`, reconnects with backoff (0.5 s doubling to
   5 s), and matches requests (`capture_request`) to replies by `id`, with a timeout.
+- `electron/runControls.ts` — run, stop, pause and confirmation state. If the agent does not
+  confirm a stop within 400 ms, its process is ended and restarted.
+- `electron/overlayWindow.ts` — the always-on-top box (state, Stop, Resume, Allow / Deny). It
+  never takes keyboard focus and is left out of screen captures. Chromium discards clicks on
+  such a window, so `electron/overlayClicks.ts` passes left clicks on to the page.
 - `electron/preload.ts` — exposes a small typed API (`window.heylazzy`) to the renderer:
   status, status events, `captureScreen(delayMs)`. The token never reaches the renderer.
 - `src/` — React UI. It never talks to the agent directly; everything goes through IPC to
@@ -40,7 +45,8 @@ Electron app (TypeScript + React)          Python agent (local process)
   connection, and serves capture requests.
 - `perception/` — see below.
 - `loop.py` — perceive -> decide -> safety check -> act -> verify, one action at a time (M4).
-- `actions/`, `models/`, `safety/`, `voice/`, `logging/` — see `CLAUDE.md`.
+- `actions/`, `safety/` — see [Actions and safety](#actions-and-safety-m3).
+- `models/`, `voice/`, `logging/` — see `CLAUDE.md`.
 
 ## Perception (M2)
 
@@ -272,28 +278,80 @@ toolbars / other UI):
 - A full capture uses about 1,600–2,500 estimated tokens of tree text; exact counts come
   from the API in M4.
 
-## Protocol (v2)
+## Actions and safety (M3)
+
+```
+run_request (1-10 actions)
+   |
+   v
+ActionRunner, per action:
+   inspect:  find the target on the live screen --> policy.classify()
+               BLOCKED --> end        NEEDS_APPROVAL --> confirm_request (60 s, default no)
+   perform:  find and classify AGAIN --> different target or decision? target_changed
+             act (UI Automation, else mouse / keyboard) --> verify typed text
+   anything but "done" ends the run
+```
+
+- **Finding the target.** UI Automation objects belong to one thread, so a capture is kept as
+  plain data (runtime id, role, name, box, window). Right before acting the element is found
+  again: first by point, then by walking the window for the runtime id. Chrome often
+  answers a point lookup with only its window (5 of 25 elements found that way), hence the
+  walk. An unrelated element at the point means `covered`. Points outside the screenshot
+  are rejected.
+- **Acting.** `Invoke` for buttons, links and menu items; the `Value` pattern only for an
+  empty field or a replace, never in web pages. List and tree items are clicked, because
+  `Invoke` opens files in Explorer. `pyautogui` moves, clicks and scrolls. **Keys and text go
+  through `SendInput`**: `pyautogui` letters depend on the keyboard layout (Ctrl+C can fail
+  on an Urdu layout) and it cannot type Urdu. Press and release are sent together, so no key
+  can stay held down.
+- **Policy (`safety/policy.py`).** Pure function of the action and live facts about the
+  target. Anything not recognised needs approval. Named links without risky words are safe;
+  unknown buttons ask. Blocked, even with approval: HeyLazzy's own windows and hotkeys,
+  password / card / code fields, and text that looks like a card number, IBAN or labelled
+  secret, also when split over several actions (`safety/secrets_guard.py`).
+- **Confirmation.** The agent holds the 60 s limit. Timeout, Stop and disconnect mean no.
+  Allow is off for the first 0.6 s, so a click meant for something else cannot approve.
+- **Stop.** Ends every waiting state. All input passes one gate (`control.Phase`); once
+  stopped, a thread stuck in another app can never send input later. A click already sent
+  cannot be undone. Ending the agent also ends its real Python process: 5-8 ms in 5 tries.
+- **Pause.** Low-level mouse and keyboard hooks, installed only during a run, ignore the
+  agent's own input and never read which key was pressed. If they are refused, nothing runs.
+  Input from remote-control software may not count as the user's.
+- **open_app.** Notepad, File Explorer, Chrome and Edge only. Browsers start only when
+  `BROWSER_PROFILE_DIRECTORY` names a profile whose display name is "HeyLazzy Test", with
+  `--force-renderer-accessibility`.
+
+Moved to M4: `safety/injection.py`. It must be finished before the model's first live run.
+
+## Protocol (v3)
 
 JSON text frames, one message per frame, each with a `type` field. Defined in
 `agent/agent/protocol.py` and mirrored in `apps/desktop/src/shared/protocol.ts`. Incoming
-frames to the agent are limited to 64 KiB.
+frames to the agent are limited to 256 KiB.
 
 | Type | Direction | Fields |
 |---|---|---|
-| `hello` | app -> agent | `client`, `protocol_version`, `token` |
+| `hello` | app -> agent | `client`, `protocol_version`, `token`, `app_pid` |
 | `hello_ack` | agent -> app | `agent_version`, `protocol_version` |
 | `ping` / `pong` | either | `id` |
 | `capture_request` | app -> agent | `id`, `delay_ms` (0–10000) |
-| `capture_result` | agent -> app | `id`, `screenshot_png_base64`, `geometry`, `tree_text`, `tree_status`, `element_count`, `tree_tokens_estimate`, `screenshot_ms`, `tree_ms` |
-| `error` | agent -> app | `code` (`invalid_message`, `protocol_mismatch`, `unauthorized`, `capture_failed`, `internal_error`), `detail`, `id` (request it answers, or null) |
+| `capture_result` | agent -> app | `id`, `capture_id`, `elements`, `screenshot_png_base64`, `geometry`, `tree_text`, `tree_status`, `element_count`, `tree_tokens_estimate`, `screenshot_ms`, `tree_ms` |
+| `run_request` | app -> agent | `id`, `capture_id` (or null), `actions` (1–10) |
+| `run_state` | agent -> app | `state` (`running`, `confirming`, `paused`, `idle`), `index`, `total`, `reason` |
+| `confirm_request` | agent -> app | `id`, `action`, `rule`, `role`, `name`, `program`, `timeout_s` |
+| `confirm_response` | app -> agent | `id`, `allow` |
+| `resume` | app -> agent | — |
+| `stop` / `stopped` | app -> agent / agent -> app | `id` / `id`, `was_running` |
+| `run_result` | agent -> app | `id`, `reports` (`action_type`, `outcome`, `risk`, `rule`, `verified`, `ms`) |
+| `error` | agent -> app | `code` (`invalid_message`, `protocol_mismatch`, `unauthorized`, `capture_failed`, `busy`, `internal_error`), `detail`, `id` (request it answers, or null) |
 
 Handshake:
 
 ```
 app                                  agent
  |-- connect ws://127.0.0.1 ----------->|
- |-- hello {v2, token} ---------------->|   must be the first message (5 s limit)
- |<---------------------- hello_ack {v2}|   app shows "Agent connected"
+ |-- hello {v3, token} ---------------->|   must be the first message (5 s limit)
+ |<---------------------- hello_ack {v3}|   app shows "Agent connected"
  |-- capture_request {id} ------------->|
  |<--------------- capture_result {id} -|
 ```
@@ -305,8 +363,8 @@ stays open.
 
 ## Planned (later milestones)
 
-- **M3 — actions and safety.** Messages for the confirmation dialog and stop are added to
-  the protocol.
+- **M4 — before the first live run:** `safety/injection.py` finished, and a separate Windows
+  account or VM set up.
 - **M4 — model layer.** All model calls go through `AgentModel` (`models/base.py`); provider
   SDKs are imported only inside `models/`. `AGENT_MODEL=claude|gemini|own`.
 - **Phase 2 — cloud proxy** (`apps/server`, FastAPI) holds API keys, login and usage limits.

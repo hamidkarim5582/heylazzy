@@ -5,10 +5,27 @@ import type { IpcRendererEvent } from 'electron';
 import { isAgentStatus } from '../src/shared/agentStatus';
 import type { AgentStatus } from '../src/shared/agentStatus';
 import { IPC } from '../src/shared/ipc';
-import type { CaptureOutcome, HeyLazzyApi } from '../src/shared/ipc';
+import type {
+  AppInfo,
+  CaptureOutcome,
+  HeyLazzyApi,
+  OverlayView,
+  RunOutcome,
+  StopOutcome,
+} from '../src/shared/ipc';
 
-function isCaptureOutcome(value: unknown): value is CaptureOutcome {
+function isOutcome(value: unknown): value is { ok: boolean } {
   return typeof value === 'object' && value !== null && 'ok' in value;
+}
+
+function subscribe(channel: string, listener: (value: unknown) => void): () => void {
+  const handler = (_event: IpcRendererEvent, value: unknown): void => {
+    listener(value);
+  };
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
 }
 
 const api: HeyLazzyApi = {
@@ -16,18 +33,32 @@ const api: HeyLazzyApi = {
     const status: unknown = await ipcRenderer.invoke(IPC.getAgentStatus);
     return isAgentStatus(status) ? status : 'disconnected';
   },
-  onAgentStatus(listener) {
-    const handler = (_event: IpcRendererEvent, status: unknown): void => {
+  onAgentStatus: (listener) =>
+    subscribe(IPC.agentStatus, (status) => {
       if (isAgentStatus(status)) listener(status);
-    };
-    ipcRenderer.on(IPC.agentStatus, handler);
-    return () => {
-      ipcRenderer.removeListener(IPC.agentStatus, handler);
-    };
-  },
+    }),
   async captureScreen(delayMs) {
     const outcome: unknown = await ipcRenderer.invoke(IPC.captureScreen, delayMs);
-    return isCaptureOutcome(outcome) ? outcome : { ok: false, error: 'capture_failed' };
+    return isOutcome(outcome)
+      ? (outcome as CaptureOutcome)
+      : { ok: false, error: 'capture_failed' };
+  },
+  getAppInfo: async () => (await ipcRenderer.invoke(IPC.getAppInfo)) as AppInfo,
+  async runActions(captureId, actions) {
+    const outcome: unknown = await ipcRenderer.invoke(IPC.runActions, captureId, actions);
+    return isOutcome(outcome) ? (outcome as RunOutcome) : { ok: false, error: 'failed' };
+  },
+  stopRun: async () => (await ipcRenderer.invoke(IPC.stopRun)) as StopOutcome,
+  resumeRun: () => {
+    ipcRenderer.send(IPC.resumeRun);
+  },
+  getOverlay: async () => (await ipcRenderer.invoke(IPC.getOverlay)) as OverlayView,
+  onOverlay: (listener) =>
+    subscribe(IPC.overlay, (view) => {
+      listener(view as OverlayView);
+    }),
+  answerConfirm: (id, allow) => {
+    ipcRenderer.send(IPC.answerConfirm, id, allow);
   },
 };
 

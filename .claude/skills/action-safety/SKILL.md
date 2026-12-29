@@ -35,7 +35,7 @@ these values.
 2. `policy.py` returns `SAFE`, `NEEDS_APPROVAL` or `BLOCKED`.
 3. `NEEDS_APPROVAL`: the agent sends a `confirm_request` (one-line, plain-language
    description, in the user's language) and waits. Nothing executes while waiting.
-4. The desktop app shows the dialog. Only an explicit **Approve** click runs the action.
+4. The desktop app shows the dialog. Only an explicit **Allow** click runs the action.
    Deny, close, timeout, Stop or disconnect all mean **no**.
 5. Approval covers that one action only — never "approve all" for risky types.
 6. Every decision (approved / denied / blocked) goes in the step log.
@@ -59,7 +59,9 @@ goal is never rewritten from screen content.
   never send it to the renderer, never put it on a command line or in a file.
 - The UI tree never contains password-field values (`value=<hidden>`).
 - Screenshots and audio are kept only for the current task (step log only with DEBUG_LOGGING).
-- Real tasks run only in a test VM or test user account during development.
+- Manual debug actions (M3) may run on the developer's account, limited to Notepad and
+  `Documents\heylazzy-test`. Runs where the AI chooses actions (M4+) need a separate Windows
+  account or a VM (CLAUDE.md rule 9).
 - Scripts, diagnostics and tests never list or read other windows' titles or tabs; only a
   real capture includes the "Other open windows" summary (CLAUDE.md rule 10). Diagnostics
   read the focused window only and print numbers only.

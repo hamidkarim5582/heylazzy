@@ -18,9 +18,9 @@ Read `CLAUDE.md` first; this skill adds the how-to detail. Safety rules are in t
 | `agent/agent/loop.py` | Perceive -> decide -> safety -> act -> verify loop |
 | `agent/agent/session.py` | Session token: from stdin (`--token-stdin`) or dev env var; `tokens_match` |
 | `agent/agent/perception/` | `geometry.py` (coordinate maths), `screenshot.py` (mss + Pillow), `ui_tree.py` (uiautomation, fakeable `ElementSource`), `uia_cache.py` (batched reads), `tree_select.py` (noise filtering, browser UI trimming), `browser.py` (Chrome/Edge page accessibility), `capture.py` (`Perceiver`), `dpi.py`, `measure.py` |
-| `agent/agent/actions/` | `schema.py` (action types + JSON schemas), `executor.py` |
+| `agent/agent/actions/` | `schema.py` (action types + JSON schemas), `executor.py` (finds the target again, acts), `runner.py` (confirm, stop, pause), `control.py` (the gate all input passes), `targets.py`, `screen.py`, `input.py`, `user_input.py`, `apps.py` |
 | `agent/agent/models/` | `base.py` (`AgentModel`), one file per provider |
-| `agent/agent/safety/` | `policy.py` (risk rules), `injection.py` (on-screen instructions) |
+| `agent/agent/safety/` | `policy.py` (risk rules), `secrets_guard.py` (passwords, cards, codes), `injection.py` (on-screen instructions, M4) |
 | `agent/agent/logging/` | `step_log.py` — import as `agent.logging.step_log`, never bare `logging` |
 | `agent/tests/` | pytest; `test_policy.py` holds one test per safety rule |
 | `apps/desktop/electron/` | Electron main process: `main.ts`, `preload.ts`, `agentBridge.ts` (connection + requests), `agentProcess.ts` (launches the agent, token), `hotkeys.ts` |

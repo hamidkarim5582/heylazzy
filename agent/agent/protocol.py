@@ -13,8 +13,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-PROTOCOL_VERSION = 2
+from agent.actions.runner import Outcome, RunState
+from agent.actions.schema import Action
+from agent.safety.policy import Risk, Rule
+
+PROTOCOL_VERSION = 3
 MAX_CAPTURE_DELAY_MS = 10_000
+MAX_ACTIONS_PER_RUN = 10
 
 
 class _Message(BaseModel):
@@ -28,6 +33,7 @@ class Hello(_Message):
     client: str
     protocol_version: int
     token: str = Field(repr=False)
+    app_pid: int = Field(gt=0)  # the app's windows are off limits for actions
 
 
 class HelloAck(_Message):
@@ -74,11 +80,22 @@ class Geometry(_Message):
 TreeStatus = Literal["complete", "limit", "timeout", "busy"]
 
 
+class CapturedElement(_Message):
+    """One element of the UI tree, for picking a target in the debug panel."""
+
+    id: int
+    role: str
+    name: str = Field(repr=False)
+    box: tuple[int, int, int, int]  # screenshot pixels: left, top, right, bottom
+
+
 class CaptureResult(_Message):
     """Agent -> desktop app: the screenshot (PNG, base64), the UI tree text and timings."""
 
     type: Literal["capture_result"] = "capture_result"
     id: int
+    capture_id: int  # actions name the capture their targets come from
+    elements: tuple[CapturedElement, ...] = Field(repr=False)
     screenshot_png_base64: str = Field(repr=False)
     geometry: Geometry
     tree_text: str = Field(repr=False)
@@ -89,9 +106,82 @@ class CaptureResult(_Message):
     tree_ms: float
 
 
+class RunRequest(_Message):
+    """Desktop app -> agent: run these actions in order (debug panel)."""
+
+    type: Literal["run_request"] = "run_request"
+    id: int
+    capture_id: int | None = None  # must be the latest capture; not needed for open_app/wait
+    actions: tuple[Action, ...] = Field(min_length=1, max_length=MAX_ACTIONS_PER_RUN)
+
+
+class ActionReport(_Message):
+    action_type: str
+    outcome: Outcome
+    risk: Risk | None = None
+    rule: Rule | None = None
+    verified: bool | None = None
+    ms: float = 0.0
+
+
+class RunResult(_Message):
+    """Agent -> desktop app: the run is over. One report per requested action."""
+
+    type: Literal["run_result"] = "run_result"
+    id: int
+    reports: tuple[ActionReport, ...]
+
+
+class RunStateChanged(_Message):
+    type: Literal["run_state"] = "run_state"
+    state: RunState
+    index: int
+    total: int
+    reason: Literal["mouse", "keyboard"] | None = None  # why it paused
+
+
+class ConfirmRequest(_Message):
+    """Agent -> desktop app: ask the user. `role`, `name` and `program` are screen content."""
+
+    type: Literal["confirm_request"] = "confirm_request"
+    id: int
+    action: Action
+    rule: Rule
+    role: str
+    name: str = Field(repr=False)
+    program: str
+    timeout_s: float
+
+
+class ConfirmResponse(_Message):
+    type: Literal["confirm_response"] = "confirm_response"
+    id: int
+    allow: bool
+
+
+class Stop(_Message):
+    """Desktop app -> agent: end the run now. Always answered with `stopped`."""
+
+    type: Literal["stop"] = "stop"
+    id: int
+
+
+class StoppedMessage(_Message):
+    type: Literal["stopped"] = "stopped"
+    id: int
+    was_running: bool
+
+
+class Resume(_Message):
+    """Desktop app -> agent: the user wants a paused run to continue."""
+
+    type: Literal["resume"] = "resume"
+
+
 ErrorCode = Literal[
-    "invalid_message", "protocol_mismatch", "unauthorized", "capture_failed", "internal_error"
-]
+    "invalid_message", "protocol_mismatch", "unauthorized", "capture_failed", "busy",
+    "internal_error",
+]  # fmt: skip
 
 
 class ErrorMessage(_Message):
@@ -107,7 +197,21 @@ class ErrorMessage(_Message):
 
 
 Message = Annotated[
-    Hello | HelloAck | Ping | Pong | CaptureRequest | CaptureResult | ErrorMessage,
+    Hello
+    | HelloAck
+    | Ping
+    | Pong
+    | CaptureRequest
+    | CaptureResult
+    | RunRequest
+    | RunResult
+    | RunStateChanged
+    | ConfirmRequest
+    | ConfirmResponse
+    | Stop
+    | StoppedMessage
+    | Resume
+    | ErrorMessage,
     Field(discriminator="type"),
 ]
 

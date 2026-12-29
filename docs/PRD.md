@@ -75,7 +75,7 @@ per-session token; no secrets in Git; no stored screenshots/audio beyond the tas
 | M1 | Scaffolding | Repo, tooling, hooks, docs; app shows "Agent connected" |
 | M2 | Perception | Screenshot + compact UIA tree, debug view in the app |
 | M3 | Actions + safety | Action schema, executor, policy, confirmation dialog, stop hotkey, pause, session token |
-| M4 | Model + loop | `AgentModel`, Claude adapter, loop, system prompt, step log with cost (text input) |
+| M4 | Model + loop | `AgentModel`, Claude adapter, loop, system prompt, injection check (before the first live run), step log with cost (text input) |
 | M5 | Voice | Push-to-talk, mic capture, streaming STT, live transcript |
 | M6 | Evals + polish | 30 YAML tasks, `run_evals.py`, error messages, README |
 

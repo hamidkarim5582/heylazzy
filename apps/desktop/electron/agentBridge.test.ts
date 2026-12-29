@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStatus } from '../src/shared/agentStatus';
-import type { CaptureResult } from '../src/shared/protocol';
+import type {
+  Action,
+  CaptureResult,
+  ConfirmRequest,
+  RunStateChanged,
+} from '../src/shared/protocol';
 import { PROTOCOL_VERSION } from '../src/shared/protocol';
 import { AgentBridge, agentUrl, clampDelay } from './agentBridge';
 import type { OpenSocket, SocketHandlers } from './agentBridge';
@@ -14,7 +19,17 @@ interface FakeSocket {
   closed: boolean;
 }
 
-function setup(): { bridge: AgentBridge; sockets: FakeSocket[]; statuses: AgentStatus[] } {
+interface Setup {
+  bridge: AgentBridge;
+  sockets: FakeSocket[];
+  statuses: AgentStatus[];
+  states: RunStateChanged[];
+  confirms: ConfirmRequest[];
+}
+
+function setup(): Setup {
+  const states: RunStateChanged[] = [];
+  const confirms: ConfirmRequest[] = [];
   const sockets: FakeSocket[] = [];
   const statuses: AgentStatus[] = [];
   const openSocket: OpenSocket = (url, handlers) => {
@@ -30,16 +45,23 @@ function setup(): { bridge: AgentBridge; sockets: FakeSocket[]; statuses: AgentS
   const bridge = new AgentBridge({
     url: 'ws://127.0.0.1:8765',
     token: TOKEN,
+    appPid: 4321,
+    onRunState: (state) => states.push(state),
+    onConfirmRequest: (request) => confirms.push(request),
     onStatus: (status) => statuses.push(status),
     openSocket,
     minRetryMs: 100,
     maxRetryMs: 400,
     captureTimeoutMs: 1000,
   });
-  return { bridge, sockets, statuses };
+  return { bridge, sockets, statuses, states, confirms };
 }
 
-const ack = JSON.stringify({ type: 'hello_ack', agent_version: '0.1.0', protocol_version: 2 });
+const ack = JSON.stringify({
+  type: 'hello_ack',
+  agent_version: '0.1.0',
+  protocol_version: PROTOCOL_VERSION,
+});
 
 function socketAt(sockets: FakeSocket[], index: number): FakeSocket {
   const socket = sockets[index];
@@ -64,6 +86,8 @@ function captureResult(id: number): CaptureResult {
   return {
     type: 'capture_result',
     id,
+    capture_id: 1,
+    elements: [],
     screenshot_png_base64: 'iVBORw0KGgo=',
     geometry: {
       monitor_left: 0,
@@ -117,6 +141,7 @@ describe('AgentBridge', () => {
       client: 'desktop',
       protocol_version: PROTOCOL_VERSION,
       token: TOKEN,
+      app_pid: 4321,
     });
     expect(bridge.getStatus()).toBe('connected');
     expect(statuses).toEqual(['connected']);
@@ -216,6 +241,71 @@ describe('AgentBridge', () => {
       const pending = bridge.captureScreen(0);
       socket.handlers.onClose();
       await expect(pending).resolves.toEqual({ ok: false, error: 'disconnected' });
+    });
+  });
+
+  describe('actions', () => {
+    const WAIT: Action = { type: 'wait', seconds: 1 };
+
+    it('sends a run and resolves with its reports, however long it takes', async () => {
+      const { bridge, socket } = connected();
+      const pending = bridge.runActions(7, [WAIT]);
+      const request = lastSent(socket);
+      expect(request).toMatchObject({ type: 'run_request', capture_id: 7, actions: [WAIT] });
+      vi.advanceTimersByTime(10 * 60_000);
+      const report = { action_type: 'wait', outcome: 'done', ms: 5 };
+      socket.handlers.onMessage(
+        JSON.stringify({ type: 'run_result', id: request.id, reports: [report] }),
+      );
+      await expect(pending).resolves.toEqual({
+        ok: true,
+        reports: [{ ...report, risk: null, rule: null, verified: null }],
+      });
+    });
+
+    it('reports a busy agent and a lost connection', async () => {
+      const { bridge, socket } = connected();
+      const busy = bridge.runActions(null, [WAIT]);
+      const id = lastSent(socket).id;
+      socket.handlers.onMessage(JSON.stringify({ type: 'error', code: 'busy', id }));
+      await expect(busy).resolves.toEqual({ ok: false, error: 'busy' });
+      const lost = bridge.runActions(null, [WAIT]);
+      const stop = bridge.stopRun();
+      socket.handlers.onClose();
+      await expect(lost).resolves.toEqual({ ok: false, error: 'disconnected' });
+      await expect(stop).resolves.toBeNull();
+      await expect(bridge.runActions(null, [WAIT])).resolves.toMatchObject({ ok: false });
+    });
+
+    it('sends stop and resolves when the agent confirms it', async () => {
+      const { bridge, socket } = connected();
+      const pending = bridge.stopRun();
+      const id = lastSent(socket).id;
+      socket.handlers.onMessage(JSON.stringify({ type: 'stopped', id, was_running: true }));
+      await expect(pending).resolves.toBe(true);
+    });
+
+    it('passes on run states and confirmation requests, and sends answers', () => {
+      const { bridge, socket, states, confirms } = connected();
+      const state = { type: 'run_state', state: 'paused', index: 0, total: 1, reason: 'mouse' };
+      const request = {
+        type: 'confirm_request',
+        id: 3,
+        action: { type: 'press_key', key: 'enter' },
+        rule: 'enter_key',
+        role: 'Edit',
+        name: 'Search',
+        program: 'chrome.exe',
+        timeout_s: 60,
+      };
+      socket.handlers.onMessage(JSON.stringify(state));
+      socket.handlers.onMessage(JSON.stringify(request));
+      expect(states).toEqual([state]);
+      expect(confirms).toEqual([request]);
+      bridge.answerConfirm(3, false);
+      expect(lastSent(socket)).toEqual({ type: 'confirm_response', id: 3, allow: false });
+      bridge.resumeRun();
+      expect(lastSent(socket)).toEqual({ type: 'resume' });
     });
   });
 });

@@ -12,6 +12,7 @@ ENV_NAMES = (
     "UI_TREE_TIMEOUT_MS",
     "UI_TREE_INCLUDE_OTHER_WINDOWS",
     "BROWSER_PAGE_ACCESSIBILITY",
+    "BROWSER_PROFILE_DIRECTORY",
 )
 
 
@@ -80,3 +81,31 @@ def test_browser_page_accessibility_is_on_unless_turned_off(
     assert load_settings(env_file=tmp_path / "missing.env").browser_page_accessibility is True
     monkeypatch.setenv("BROWSER_PAGE_ACCESSIBILITY", "false")
     assert load_settings(env_file=tmp_path / "missing.env").browser_page_accessibility is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "profiles"),
+    [
+        ("", {}),
+        ("Profile 3", {"chrome": "Profile 3", "edge": "Profile 3"}),
+        ('"Profile 3"', {"chrome": "Profile 3", "edge": "Profile 3"}),
+        ("chrome:Profile 3, Edge: Profile 1", {"chrome": "Profile 3", "edge": "Profile 1"}),
+        ("edge:Profile 1", {"edge": "Profile 1"}),
+    ],
+)
+def test_browser_profile_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str, profiles: dict[str, str]
+) -> None:
+    monkeypatch.setenv("BROWSER_PROFILE_DIRECTORY", raw)
+    assert load_settings(env_file=tmp_path / "missing.env").browser_profiles == profiles
+
+
+@pytest.mark.parametrize(
+    "raw", ["../Default", "a/b", "Profile 3 --load-extension=x", "opera:Profile 1", "chrome:"]
+)
+def test_rejects_a_browser_profile_that_is_not_a_folder_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("BROWSER_PROFILE_DIRECTORY", raw)
+    with pytest.raises(ValueError, match="BROWSER_PROFILE_DIRECTORY"):
+        load_settings(env_file=tmp_path / "missing.env")

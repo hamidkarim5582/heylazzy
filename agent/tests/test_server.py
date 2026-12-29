@@ -1,16 +1,23 @@
 """Tests for the local WebSocket server in `agent.main` (loopback + session token)."""
 
+import asyncio
 import base64
 import json
+import time
 from collections.abc import AsyncIterator
+from typing import TypeVar
 
 import pytest
+from action_fakes import APP_PID, GEOMETRY, NOTEPAD, FakeDevice, FakeHooks, FakeLauncher, desktop
 from PIL import Image
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.asyncio.server import Server
 from websockets.exceptions import ConnectionClosed
 
 import agent.main as agent_main
+from agent.actions.executor import Executor
+from agent.actions.runner import ActionRunner
+from agent.actions.schema import Action, PressKey, Wait
 from agent.config import BIND_HOST
 from agent.main import AgentServer, start_server
 from agent.perception.capture import Capture
@@ -21,11 +28,18 @@ from agent.protocol import (
     PROTOCOL_VERSION,
     CaptureRequest,
     CaptureResult,
+    ConfirmRequest,
+    ConfirmResponse,
     ErrorMessage,
     Hello,
     HelloAck,
     Ping,
     Pong,
+    RunRequest,
+    RunResult,
+    RunStateChanged,
+    Stop,
+    StoppedMessage,
     dump_message,
     parse_message,
 )
@@ -49,6 +63,16 @@ class FakePerception:
         return Capture(shot, tree, screenshot_ms=12.34, tree_ms=56.78, tree_tokens_estimate=9)
 
 
+def make_server(perception: FakePerception) -> AgentServer:
+    screen = desktop()
+    device = FakeDevice(screen)
+    executor = Executor(screen, device, FakeLauncher(), character_delay_s=0, settle_s=0)
+    runner = ActionRunner(executor, hooks=FakeHooks(), quiet_s=0)
+    server = AgentServer(TOKEN, perception, runner, executor)
+    server.test_device = device  # type: ignore[attr-defined]
+    return server
+
+
 @pytest.fixture
 def perception() -> FakePerception:
     return FakePerception()
@@ -56,7 +80,7 @@ def perception() -> FakePerception:
 
 @pytest.fixture
 async def server(perception: FakePerception) -> AsyncIterator[Server]:
-    srv = await start_server(port=0, agent_server=AgentServer(TOKEN, perception))
+    srv = await start_server(port=0, agent_server=make_server(perception))
     yield srv
     srv.close()
     await srv.wait_closed()
@@ -68,7 +92,9 @@ def _url(server: Server) -> str:
 
 
 def _hello(token: str = TOKEN, version: int = PROTOCOL_VERSION) -> str:
-    return dump_message(Hello(client="test", protocol_version=version, token=token))
+    return dump_message(
+        Hello(client="test", protocol_version=version, token=token, app_pid=APP_PID)
+    )
 
 
 async def _authed(ws: ClientConnection) -> None:
@@ -119,7 +145,9 @@ async def test_reply_to_wrong_token_does_not_leak_the_token(server: Server) -> N
         dump_message(Ping(id=1)),
         dump_message(CaptureRequest(id=1)),
         "not json",
-        json.dumps({"type": "hello", "client": "x", "protocol_version": PROTOCOL_VERSION}),
+        json.dumps(
+            {"type": "hello", "client": "x", "protocol_version": PROTOCOL_VERSION, "app_pid": 1}
+        ),
     ],
 )
 async def test_anything_before_a_valid_hello_is_refused(server: Server, first: str) -> None:
@@ -186,7 +214,7 @@ async def test_capture_returns_screenshot_tree_and_timings(server: Server) -> No
 
 
 async def test_capture_failure_is_reported_with_request_id(server: Server) -> None:
-    failing = AgentServer(TOKEN, FakePerception(fail=True))
+    failing = make_server(FakePerception(fail=True))
     srv = await start_server(port=0, agent_server=failing)
     try:
         async with connect(_url(srv)) as ws:
@@ -206,3 +234,163 @@ async def test_oversized_message_closes_the_connection(server: Server) -> None:
         await ws.send("x" * (agent_main.MAX_INCOMING_BYTES + 1))
         with pytest.raises(ConnectionClosed):
             await ws.recv()
+
+
+# --- running actions over the connection ---
+
+F2 = PressKey(key="f2")  # always needs approval
+M = TypeVar("M")
+
+
+class ActionServer:
+    """A server whose captures show the fake Notepad."""
+
+    def __init__(self) -> None:
+        self.agent = make_server(self)  # type: ignore[arg-type]
+        self.device: FakeDevice = self.agent.test_device  # type: ignore[attr-defined]
+
+    async def capture(self) -> Capture:
+        elements = self.device.screen.snapshot(NOTEPAD).elements
+        image = Image.new("RGB", (GEOMETRY.monitor.width, GEOMETRY.monitor.height))
+        shot = encode_screenshot(image, GEOMETRY.monitor, GEOMETRY.image_width)
+        tree = TreeResult("# tree", len(elements), "complete", elements=elements, window=NOTEPAD)
+        return Capture(shot, tree, screenshot_ms=1, tree_ms=1, tree_tokens_estimate=1)
+
+
+@pytest.fixture
+async def actions() -> AsyncIterator[tuple[ActionServer, Server]]:
+    fake = ActionServer()
+    srv = await start_server(port=0, agent_server=fake.agent)
+    yield fake, srv
+    srv.close()
+    await srv.wait_closed()
+
+
+async def _next(ws: ClientConnection, kind: type[M]) -> M:
+    async with asyncio.timeout(3):
+        while True:
+            message = parse_message(await ws.recv())
+            if isinstance(message, kind):
+                return message
+            assert isinstance(message, RunStateChanged), message
+
+
+async def _captured(ws: ClientConnection) -> CaptureResult:
+    await _authed(ws)
+    await ws.send(dump_message(CaptureRequest(id=1)))
+    return await _next(ws, CaptureResult)
+
+
+async def _run(ws: ClientConnection, capture_id: int | None, *actions: Action) -> None:
+    await ws.send(dump_message(RunRequest(id=2, capture_id=capture_id, actions=actions)))
+
+
+async def test_capture_lists_elements_for_the_picker(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    async with connect(_url(actions[1]), max_size=None) as ws:
+        capture = await _captured(ws)
+    editor = next(e for e in capture.elements if e.role == "Document")
+    assert (editor.name, editor.box) == ("Text Editor", (0, 30, 500, 390))
+
+
+@pytest.mark.parametrize(("allow", "outcome"), [(True, "done"), (False, "denied")])
+async def test_confirmation_over_the_connection(
+    actions: tuple[ActionServer, Server], allow: bool, outcome: str
+) -> None:
+    fake, srv = actions
+    async with connect(_url(srv), max_size=None) as ws:
+        capture = await _captured(ws)
+        await _run(ws, capture.capture_id, F2)
+        question = await _next(ws, ConfirmRequest)
+        await ws.send(dump_message(ConfirmResponse(id=question.id + 1, allow=True)))  # not ours
+        await ws.send(dump_message(Ping(id=9)))
+        assert await _next(ws, Pong) == Pong(id=9)
+        assert fake.device.events == []
+        await ws.send(dump_message(ConfirmResponse(id=question.id, allow=allow)))
+        result = await _next(ws, RunResult)
+    assert [r.outcome for r in result.reports] == [outcome]
+    assert fake.device.events == ([("keys", "f2")] if allow else [])
+
+
+async def test_stop_is_answered_quickly_while_an_action_runs(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    async with connect(_url(actions[1]), max_size=None) as ws:
+        await _authed(ws)
+        await _run(ws, None, Wait(seconds=10))
+        await _next(ws, RunStateChanged)
+        started = time.perf_counter()
+        await ws.send(dump_message(Stop(id=7)))
+        replies = {type(r).__name__: r for r in [await _next(ws, object) for _ in range(3)]}
+        assert time.perf_counter() - started < 0.5
+    assert replies["StoppedMessage"] == StoppedMessage(id=7, was_running=True)
+    result = replies["RunResult"]
+    assert isinstance(result, RunResult) and result.reports[0].outcome == "stopped"
+
+
+async def test_stop_sent_right_behind_the_run_is_not_lost(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    async with connect(_url(actions[1]), max_size=None) as ws:
+        await _authed(ws)
+        await _run(ws, None, Wait(seconds=10))
+        await ws.send(dump_message(Stop(id=7)))
+        result = await _next_of(ws, RunResult)
+    assert result.reports[0].outcome == "stopped"
+
+
+async def _next_of(ws: ClientConnection, kind: type[M]) -> M:
+    """The next message of this kind, skipping all others."""
+    async with asyncio.timeout(3):
+        while True:
+            message = parse_message(await ws.recv())
+            if isinstance(message, kind):
+                return message
+
+
+async def test_stop_without_a_run_is_answered(server: Server) -> None:
+    async with connect(_url(server)) as ws:
+        await _authed(ws)
+        await ws.send(dump_message(Stop(id=3)))
+        assert await _next(ws, StoppedMessage) == StoppedMessage(id=3, was_running=False)
+
+
+async def test_disconnect_while_confirming_runs_nothing(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    fake, srv = actions
+    async with connect(_url(srv), max_size=None) as ws:
+        capture = await _captured(ws)
+        await _run(ws, capture.capture_id, F2)
+        await _next(ws, ConfirmRequest)
+    async with asyncio.timeout(3):
+        while fake.agent._runner.active:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert fake.device.events == []
+
+
+async def test_only_the_latest_capture_can_be_used(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    fake, srv = actions
+    async with connect(_url(srv), max_size=None) as ws:
+        old = await _captured(ws)
+        await ws.send(dump_message(CaptureRequest(id=2)))
+        await _next(ws, CaptureResult)
+        await _run(ws, old.capture_id, F2, F2)
+        result = await _next(ws, RunResult)
+    assert [r.outcome for r in result.reports] == ["stale_capture", "not_run"]
+    assert fake.device.events == []
+
+
+async def test_a_second_run_or_capture_is_refused_while_one_is_active(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    async with connect(_url(actions[1]), max_size=None) as ws:
+        await _authed(ws)
+        await _run(ws, None, Wait(seconds=10))
+        await _next(ws, RunStateChanged)
+        for message in (RunRequest(id=5, actions=(F2,)), CaptureRequest(id=5)):
+            await ws.send(dump_message(message))
+            assert await _next(ws, ErrorMessage) == ErrorMessage(code="busy", id=5)

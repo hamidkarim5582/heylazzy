@@ -1,27 +1,80 @@
-// Electron main process: creates the window, starts the agent (or connects to a manually
-// started one in dev), owns the agent connection and answers IPC from the renderer.
+// Electron main process: creates the windows, starts the agent (or connects to a manually
+// started one in dev), owns the agent connection, the stop hotkey and IPC.
 // The session token lives only here and in the agent process (safety rule 6).
 import type { ChildProcess } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import { APP_NAME } from '../src/shared/appInfo';
 import { IPC } from '../src/shared/ipc';
+import type { AppInfo, RunOutcome, StopOutcome } from '../src/shared/ipc';
 import { AgentBridge, agentPort, agentUrl, clampDelay } from './agentBridge';
 import { DEV_TOKEN_ENV, chooseAgentMode, launchAgent } from './agentProcess';
+import { registerStopHotkey } from './hotkeys';
+import { createOverlayWindow, showOverlay } from './overlayWindow';
+import { RunControls } from './runControls';
+
+const OVERLAY_HASH = 'overlay';
 
 let mainWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
 let agentProcess: ChildProcess | null = null;
+let restartAgent = false;
+let quitting = false;
 
+const appInfo: AppInfo = { debugPanel: !app.isPackaged, stopHotkeyReady: false };
 const mode = chooseAgentMode(app.isPackaged, process.env);
 const port = agentPort(process.env.AGENT_PORT);
 
 const bridge = new AgentBridge({
   url: agentUrl(process.env.AGENT_PORT),
   token: mode.kind === 'invalid-dev-token' ? '' : mode.token,
+  appPid: process.pid,
   onStatus: (status) => {
     mainWindow?.webContents.send(IPC.agentStatus, status);
   },
+  onRunState: (state) => {
+    controls.onRunState(state);
+  },
+  onConfirmRequest: (request) => {
+    controls.onConfirmRequest(request);
+  },
 });
+
+const controls = new RunControls({
+  agent: bridge,
+  killAgent,
+  onOverlay: (view) => {
+    if (!overlayWindow) return;
+    overlayWindow.webContents.send(IPC.overlay, view);
+    showOverlay(overlayWindow, view);
+  },
+  onRunning: (running) => {
+    // Out of the way while actions run, so the target window is visible and in front.
+    if (running) mainWindow?.hide();
+    else mainWindow?.showInactive();
+  },
+});
+
+function launch(token: string): void {
+  agentProcess = launchAgent({
+    repoRoot: resolve(app.getAppPath(), '..', '..'),
+    port,
+    token,
+    onExit: (code) => {
+      console.error(`agent exited (code ${String(code)})`);
+      agentProcess = null;
+      if (restartAgent && !quitting) launch(token);
+      restartAgent = false;
+    },
+  });
+}
+
+function killAgent(): boolean {
+  if (!agentProcess) return false;
+  restartAgent = true;
+  return agentProcess.kill();
+}
 
 function startAgent(): void {
   if (mode.kind === 'invalid-dev-token') {
@@ -31,17 +84,19 @@ function startAgent(): void {
   if (mode.kind === 'manual') {
     console.warn(`manual agent mode (${DEV_TOKEN_ENV} is set): not starting the agent`);
   } else {
-    agentProcess = launchAgent({
-      repoRoot: resolve(app.getAppPath(), '..', '..'),
-      port,
-      token: mode.token,
-      onExit: (code) => {
-        console.error(`agent exited (code ${String(code)})`);
-        agentProcess = null;
-      },
-    });
+    launch(mode.token);
   }
   bridge.start();
+}
+
+function loadPage(window: BrowserWindow, hash = ''): void {
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+  const devServerUrl = process.env.ELECTRON_RENDERER_URL;
+  if (devServerUrl) void window.loadURL(hash ? `${devServerUrl}#${hash}` : devServerUrl);
+  else void window.loadFile(join(__dirname, '../renderer/index.html'), { hash });
 }
 
 function createWindow(): BrowserWindow {
@@ -56,35 +111,67 @@ function createWindow(): BrowserWindow {
       sandbox: true,
     },
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event) => {
-    event.preventDefault();
-  });
-
-  const devServerUrl = process.env.ELECTRON_RENDERER_URL;
-  if (devServerUrl) {
-    void window.loadURL(devServerUrl);
-  } else {
-    void window.loadFile(join(__dirname, '../renderer/index.html'));
-  }
+  loadPage(window);
   window.on('closed', () => {
     mainWindow = null;
+    app.quit(); // the hidden overlay must not keep the app running
   });
   return window;
 }
 
-void app.whenReady().then(() => {
+const from = (window: BrowserWindow | null, event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
+  window !== null && event.sender === window.webContents;
+
+function handleIpc(): void {
   ipcMain.handle(IPC.getAgentStatus, () => bridge.getStatus());
   ipcMain.handle(IPC.captureScreen, (_event, delayMs: unknown) =>
     bridge.captureScreen(clampDelay(delayMs)),
   );
+  ipcMain.handle(IPC.getAppInfo, () => appInfo);
+  ipcMain.handle(
+    IPC.runActions,
+    (event, captureId: unknown, actions: unknown): Promise<RunOutcome> | RunOutcome =>
+      appInfo.debugPanel && from(mainWindow, event)
+        ? controls.run(captureId, actions)
+        : { ok: false, error: 'invalid' },
+  );
+  ipcMain.handle(IPC.stopRun, (): Promise<StopOutcome> => controls.stop());
+  ipcMain.on(IPC.resumeRun, () => {
+    controls.resume();
+  });
+  ipcMain.handle(IPC.getOverlay, () => controls.getView());
+  ipcMain.on(IPC.answerConfirm, (event, id: unknown, allow: unknown) => {
+    if (from(overlayWindow, event)) controls.answer(id, allow);
+  });
+}
+
+async function stopFromHotkey(): Promise<void> {
+  const { how, ms } = await controls.stop();
+  console.warn(`stop hotkey: ${how} in ${String(ms)} ms`);
+}
+
+void app.whenReady().then(() => {
+  appInfo.stopHotkeyReady = registerStopHotkey(globalShortcut, () => {
+    void stopFromHotkey();
+  });
+  handleIpc();
+  overlayWindow = createOverlayWindow();
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+  });
+  loadPage(overlayWindow, OVERLAY_HASH);
   mainWindow = createWindow();
   startAgent();
 });
 
-app.on('window-all-closed', () => {
+app.on('will-quit', () => {
+  quitting = true;
+  globalShortcut.unregisterAll();
   bridge.stop();
   agentProcess?.stdin?.end(); // the agent stops when its stdin closes
   agentProcess = null;
+});
+
+app.on('window-all-closed', () => {
   app.quit();
 });

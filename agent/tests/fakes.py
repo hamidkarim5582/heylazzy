@@ -40,6 +40,7 @@ class FakeElement:
             focused=self.spec.get("focused", False),
             offscreen=self.spec.get("offscreen", False),
             is_password=self.spec.get("is_password", False),
+            runtime_id=tuple(self.spec.get("runtime_id", ())),
         )
 
     def children(self) -> Sequence[ElementSource]:

@@ -11,17 +11,25 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import os
 import sys
 import threading
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Coroutine, Sequence
+from typing import Any, Protocol
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from agent import __version__
+from agent.actions.apps import WindowsLauncher
+from agent.actions.control import PauseReason
+from agent.actions.executor import Executor
+from agent.actions.input import WindowsInput
+from agent.actions.runner import ActionOutcome, ActionRunner, Confirmation, RunState
+from agent.actions.screen import WindowsScreen
+from agent.actions.targets import CaptureSnapshot
 from agent.config import APP_NAME, BIND_HOST, Settings, load_settings
 from agent.perception.browser import PageAccessibility
 from agent.perception.capture import Capture, Perceiver
@@ -29,8 +37,12 @@ from agent.perception.dpi import enable_per_monitor_dpi_awareness
 from agent.perception.ui_tree import TreeReader
 from agent.protocol import (
     PROTOCOL_VERSION,
+    ActionReport,
+    CapturedElement,
     CaptureRequest,
     CaptureResult,
+    ConfirmRequest,
+    ConfirmResponse,
     ErrorMessage,
     Geometry,
     Hello,
@@ -39,6 +51,12 @@ from agent.protocol import (
     Ping,
     Pong,
     ProtocolError,
+    Resume,
+    RunRequest,
+    RunResult,
+    RunStateChanged,
+    Stop,
+    StoppedMessage,
     dump_message,
     parse_message,
 )
@@ -47,7 +65,7 @@ from agent.session import SessionToken, TokenError, resolve_token, tokens_match
 log = logging.getLogger("agent")
 
 HELLO_TIMEOUT_S = 5.0
-MAX_INCOMING_BYTES = 64 * 1024
+MAX_INCOMING_BYTES = 256 * 1024
 POLICY_VIOLATION = 1008
 
 
@@ -55,10 +73,15 @@ class CaptureSource(Protocol):
     async def capture(self) -> Capture: ...
 
 
-def capture_result(request_id: int, capture: Capture) -> CaptureResult:
+def capture_result(request_id: int, capture_id: int, capture: Capture) -> CaptureResult:
     g = capture.geometry
     return CaptureResult(
         id=request_id,
+        capture_id=capture_id,
+        elements=tuple(
+            CapturedElement(id=e.id, role=e.role, name=e.name, box=e.box)
+            for e in capture.tree.elements
+        ),
         screenshot_png_base64=base64.b64encode(capture.screenshot.png).decode("ascii"),
         geometry=Geometry(
             monitor_left=g.monitor.left,
@@ -79,23 +102,107 @@ def capture_result(request_id: int, capture: Capture) -> CaptureResult:
     )
 
 
+class Client:
+    """One authenticated connection: sends messages and carries confirmations back."""
+
+    def __init__(self, connection: ServerConnection) -> None:
+        self._connection = connection
+        self._total = 0
+        self._next_confirm_id = 1
+        self._open: tuple[int, asyncio.Future[bool]] | None = None
+        self.tasks: set[asyncio.Task[None]] = set()
+        self.runs = False  # this connection started the active run
+
+    async def send(self, message: Message) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            await self._connection.send(dump_message(message))
+
+    def start(self, work: Coroutine[Any, Any, None]) -> None:
+        """Run beside the receive loop, so `stop` is always read at once."""
+        task = asyncio.create_task(work)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def begin_run(self, total: int) -> None:
+        self._total = total
+
+    # --- RunListener ---
+
+    async def state(self, state: RunState, index: int, reason: PauseReason | None) -> None:
+        await self.send(RunStateChanged(state=state, index=index, total=self._total, reason=reason))
+
+    async def confirm(self, request: Confirmation) -> bool:
+        confirm_id = self._next_confirm_id
+        self._next_confirm_id += 1
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._open = (confirm_id, answer)
+        try:
+            await self.send(
+                ConfirmRequest(
+                    id=confirm_id,
+                    action=request.action,
+                    rule=request.rule,
+                    role=request.role,
+                    name=request.name,
+                    program=request.program,
+                    timeout_s=request.timeout_s,
+                )
+            )
+            return await answer
+        finally:
+            self._open = None
+
+    def answer(self, response: ConfirmResponse) -> None:
+        """Only the answer to the open question counts; late or repeated ones do nothing."""
+        if self._open is None:
+            return
+        confirm_id, answer = self._open
+        if response.id == confirm_id and not answer.done():
+            answer.set_result(response.allow)
+
+
+def _report(outcome: ActionOutcome) -> ActionReport:
+    return ActionReport(
+        action_type=outcome.action_type,
+        outcome=outcome.outcome,
+        risk=outcome.risk,
+        rule=outcome.rule,
+        verified=outcome.verified,
+        ms=outcome.ms,
+    )
+
+
 class AgentServer:
     """Per-connection protocol handling. Requires the session token before anything else."""
 
-    def __init__(self, token: str, perception: CaptureSource) -> None:
+    def __init__(
+        self,
+        token: str,
+        perception: CaptureSource,
+        runner: ActionRunner,
+        executor: Executor,
+    ) -> None:
         self._token = token
         self._perception = perception
+        self._runner = runner
+        self._executor = executor
+        self._capture_id = 0
+        self._snapshot: CaptureSnapshot | None = None  # the latest capture only
 
     async def handle(self, connection: ServerConnection) -> None:
         if not await self._authenticate(connection):
             return
+        client = Client(connection)
         try:
             async for raw in connection:
-                reply = await self._dispatch(raw)
-                if reply is not None:
-                    await connection.send(dump_message(reply))
+                await self._dispatch(client, raw)
         except ConnectionClosed:
             pass
+        finally:
+            if client.runs:
+                await self._runner.stop()  # nobody is left to approve or stop it
+            for task in list(client.tasks):
+                task.cancel()
         log.info("client disconnected")
 
     async def _refuse(self, connection: ServerConnection, reply: ErrorMessage) -> bool:
@@ -128,29 +235,85 @@ class AgentServer:
         await connection.send(
             dump_message(HelloAck(agent_version=__version__, protocol_version=PROTOCOL_VERSION))
         )
+        self._executor.app_pid = hello.app_pid
         log.info("client connected: %s", hello.client)
         return True
 
-    async def _dispatch(self, raw: str | bytes) -> Message | None:
+    async def _dispatch(self, client: Client, raw: str | bytes) -> None:
         try:
             message = parse_message(raw)
         except ProtocolError as exc:
-            return ErrorMessage(code="invalid_message", detail=str(exc))
-        if isinstance(message, Ping):
-            return Pong(id=message.id)
-        if isinstance(message, CaptureRequest):
-            return await self._capture(message)
-        return None
+            await client.send(ErrorMessage(code="invalid_message", detail=str(exc)))
+            return
+        if isinstance(message, Stop):
+            was_running = await self._runner.stop()
+            await client.send(StoppedMessage(id=message.id, was_running=was_running))
+        elif isinstance(message, ConfirmResponse):
+            client.answer(message)
+        elif isinstance(message, Resume):
+            client.start(self._runner.resume())
+        elif isinstance(message, Ping):
+            await client.send(Pong(id=message.id))
+        elif isinstance(message, CaptureRequest):
+            client.start(self._capture(client, message))
+        elif isinstance(message, RunRequest):
+            await self._start_run(client, message)
 
-    async def _capture(self, request: CaptureRequest) -> Message:
+    async def _start_run(self, client: Client, request: RunRequest) -> None:
+        if self._runner.active or client.runs:
+            await client.send(ErrorMessage(code="busy", id=request.id))
+            return
+        client.runs = True
+        client.begin_run(len(request.actions))
+        client.start(self._run(client, request))
+        await asyncio.sleep(0)  # let it begin, so a `stop` right behind it is not lost
+
+    async def _run(self, client: Client, request: RunRequest) -> None:
+        try:
+            snapshot = self._snapshot
+            if request.capture_id is None:
+                snapshot = None
+            elif snapshot is None or snapshot.capture_id != request.capture_id:
+                await client.send(self._stale(request))
+                return
+            outcomes = await self._runner.run(request.actions, snapshot, client)
+            await client.send(RunResult(id=request.id, reports=tuple(_report(o) for o in outcomes)))
+        except Exception as exc:
+            log.error("run failed: %s", type(exc).__name__)
+            await client.send(ErrorMessage(code="internal_error", id=request.id))
+        finally:
+            client.runs = False
+
+    @staticmethod
+    def _stale(request: RunRequest) -> RunResult:
+        first, *rest = request.actions
+        reports = [ActionReport(action_type=first.type, outcome="stale_capture")]
+        reports += [ActionReport(action_type=a.type, outcome="not_run") for a in rest]
+        return RunResult(id=request.id, reports=tuple(reports))
+
+    async def _capture(self, client: Client, request: CaptureRequest) -> None:
         if request.delay_ms:
             await asyncio.sleep(request.delay_ms / 1000)
+        if self._runner.active:
+            await client.send(ErrorMessage(code="busy", id=request.id))
+            return
         try:
             capture = await self._perception.capture()
         except Exception as exc:
             log.exception("capture failed")
-            return ErrorMessage(code="capture_failed", detail=type(exc).__name__, id=request.id)
-        return capture_result(request.id, capture)
+            await client.send(
+                ErrorMessage(code="capture_failed", detail=type(exc).__name__, id=request.id)
+            )
+            return
+        self._capture_id += 1
+        self._snapshot = CaptureSnapshot(
+            capture_id=self._capture_id,
+            geometry=capture.geometry,
+            window=capture.tree.window,
+            elements=capture.tree.elements,
+            complete=capture.tree.status == "complete",
+        )
+        await client.send(capture_result(request.id, self._capture_id, capture))
 
 
 async def start_server(port: int, agent_server: AgentServer) -> Server:
@@ -183,7 +346,9 @@ async def run(settings: Settings, token: SessionToken) -> None:
         _watch_parent(stop)
     else:
         log.warning("manual mode: using %s (development only)", "HEYLAZZY_DEV_TOKEN")
-    async with await start_server(settings.port, AgentServer(token.value, perceiver)):
+    executor = Executor(WindowsScreen(), WindowsInput(), WindowsLauncher(settings.browser_profiles))
+    server = AgentServer(token.value, perceiver, ActionRunner(executor), executor)
+    async with await start_server(settings.port, server):
         log.info("%s agent listening on ws://%s:%d", APP_NAME, BIND_HOST, settings.port)
         await stop.wait()
     log.info("desktop app closed the connection pipe; agent stopped")

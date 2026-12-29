@@ -4,12 +4,11 @@ A Windows-first desktop AI assistant that operates the computer by voice — in 
 or English. Hold a hotkey, say the task, and the assistant looks at the screen and does it one
 step at a time, asking before anything risky.
 
-> Status: **Phase 1, Milestone 2 (perception) is complete; Milestone 3 (actions) is next.**
-> The desktop app starts the local agent, connects with a per-session token, and has a
-> **Capture screen** debug view that shows the screenshot and the UI Automation tree the
-> model will see (the focused window, Chrome/Edge web pages included, noise filtered, within
-> the 1.5 s time limit). Nothing operates the computer yet. Measurements:
-> [docs/architecture.md](docs/architecture.md#perception-measurements).
+> Status: **Phase 1, Milestone 3 (actions + safety) is complete; Milestone 4 (model + loop) is next.**
+> The desktop app starts the local agent, captures the screen, and can run actions you pick
+> yourself in the **Action debug** panel (development builds only). Risky actions ask first,
+> `Ctrl+Alt+S` stops everything, and touching the mouse or keyboard pauses. No AI model
+> chooses actions yet (M4).
 
 See [CLAUDE.md](CLAUDE.md) for the plan and safety rules, [docs/PRD.md](docs/PRD.md) for the
 product scope and [docs/architecture.md](docs/architecture.md) for how the pieces fit.
@@ -73,6 +72,102 @@ Click **Capture screen** (captures right away — that is the HeyLazzy window it
 next to the UI tree text exactly as the model will get it, with the time each took, the
 element count, the estimated tokens and the scale factor. Nothing is saved to disk.
 
+### Action debug panel
+
+Development builds only. It runs actions you choose yourself, through the same safety checks
+the AI will go through later.
+
+1. Click **Capture in 3 s** and switch to the target window.
+2. Pick an action and a target: an element from the list, or click a point in the screenshot.
+3. **Run** it, or **Add to list** and **Run list** (up to 10 actions, in order).
+
+While actions run, the HeyLazzy window hides and a small always-on-top box shows the state:
+
+- **Allow / Deny** for anything risky or not recognised. No answer in 60 s means Deny.
+- **Stop**, or `Ctrl+Alt+S` anywhere. The panel then shows how long the stop took. If the
+  agent does not confirm within 400 ms, the app ends and restarts it.
+- **Paused** when you move the mouse or type. It continues only when you click **Resume**.
+
+Passwords, card numbers and one-time codes are refused, even with approval. This is based on
+the field and the shape of the text: a password typed into an ordinary, unlabelled field
+cannot be recognised.
+
+### Testing actions by hand
+
+Use **only Notepad and the folder `Documents\heylazzy-test`** (CLAUDE.md rule 9). Close
+other Notepad windows first. Make dummy files once:
+
+```powershell
+$t = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'heylazzy-test'
+New-Item -ItemType Directory -Force $t
+'dummy' | Out-File (Join-Path $t 'dummy-1.txt')
+'dummy' | Out-File (Join-Path $t 'dummy-2.txt')
+```
+
+| # | Do this | Expect |
+|---|---|---|
+| 1 | `npm run dev` in `apps\desktop` | Agent connected, no warning about `Ctrl+Alt+S` |
+| 2 | **Open app** → Notepad → Run | An empty Notepad opens; result `Done · safe` |
+| 3 | **Capture in 3 s**, click Notepad. **Type text** `Salam HeyLazzy`, target = the `Edit` element, usually named `Text Editor` (`Document` on some Windows versions) → Run | The text appears; `Done · safe · text checked` |
+| 4 | Same with `سلام دنیا` | Urdu text appears correctly |
+| 5 | Tick **Replace existing text**, type `new` → Run → **Deny** | Notepad unchanged; `Denied` |
+| 6 | Run it again → **Allow** | Text replaced |
+| 7 | Run it again and wait 60 s | The box closes by itself; `Denied: no answer in time` |
+| 8 | Type `4111 1111 1111 1111` (a public test number), Replace off → Run | `Blocked`; nothing typed, no Allow offered |
+| 9 | List: **Wait** 8 s, then **Type text** `after`. Run list, move the mouse during the wait | `Paused`; nothing is typed until you click **Resume** |
+| 10 | **Wait** 10 s → Run → `Ctrl+Alt+S` | `Stopped`, under 500 ms |
+| 11 | Paste about 1,500 letters into **Text** → Run → `Ctrl+Alt+S` while it types | Typing ends at once, under 500 ms |
+| 12 | Run step 5 again, press `Ctrl+Alt+S` while the box asks | `Stopped`; Notepad unchanged |
+| 13 | Open `heylazzy-test` in File Explorer, **Capture in 3 s**, click that window. **Click** `dummy-1.txt` → Run | The file is selected; `Done · safe` |
+| 14 | **Press key** `delete` → Run → **Deny** | The file is still there |
+| 15 | **Double-click** `dummy-1.txt` → Run → **Allow** | It opens in Notepad |
+
+Close Notepad without saving. If anything acts outside these two windows, press `Ctrl+Alt+S`
+and report the step number. Do not test **Open app** with Chrome or Edge yet: browsers are
+outside the M3 test limits.
+
+### Browser test profile
+
+`open_app` starts Chrome or Edge only in the profile named **HeyLazzy Test**, never in your
+normal one. With `BROWSER_PROFILE_DIRECTORY` empty it does not start them at all. To find
+the folder name:
+
+1. In the browser, open the HeyLazzy Test profile (profile picture → HeyLazzy Test).
+2. Type `chrome://version` (or `edge://version`) in the address bar.
+3. **Profile Path** ends with the folder name, for example `...\User Data\Profile 3`.
+4. In `.env`: `BROWSER_PROFILE_DIRECTORY=Profile 3`. If the browsers differ:
+   `BROWSER_PROFILE_DIRECTORY=chrome:Profile 3, edge:Profile 1`. Restart the app.
+
+The agent checks that the folder's display name really is `HeyLazzy Test`; otherwise it
+refuses.
+
+### Antivirus and the input hook
+
+To pause when you take over, the agent installs a Windows mouse and keyboard hook **only
+while actions run**. It notices that a key was pressed, not which one, and stores nothing.
+Security software may still distrust it. If the hook is refused, no action runs.
+
+Check (sends no input, prints counts only):
+
+```powershell
+cd agent
+.venv\Scripts\python.exe -m agent.actions.hook_check
+```
+
+Move the mouse and press a few keys. Both counts should be above 0. If it prints `FAILED`,
+the counts stay 0, or the agent disappears:
+
+1. Open **Windows Security → Virus & threat protection → Protection history** (or your
+   antivirus's history or quarantine) and read the newest entry.
+2. If it names a file you do not recognise, do **not** allow it. That is not HeyLazzy.
+3. If it names this project's `agent\.venv\Scripts\python.exe`, or the Python 3.11 program
+   that environment was made from, restore it and allow **only that file**. Allowing Python
+   trusts every script it runs, so remove the exception when you stop developing.
+4. Run the check again.
+
+Never turn protection off, and do not exclude a whole folder or drive. On a work PC, ask
+your IT team. The released app should be code-signed, which makes such warnings less likely.
+
 ### Manual agent (debugging only)
 
 To run the agent by hand (for example under a debugger), give both sides the same dev token
@@ -98,6 +193,9 @@ $env:HEYLAZZY_DEV_TOKEN = "<the same token>"
 npm run dev
 ```
 
+In manual mode the app cannot end an agent that does not confirm a stop: use `Ctrl+C` in its
+terminal.
+
 In manual mode, stopping the agent with `Ctrl+C` turns the window red; starting it again
 reconnects within a few seconds. Without a token the agent refuses to start.
 
@@ -109,6 +207,7 @@ reconnects within a few seconds. Without a token the agent refuses to start.
 | `SCREENSHOT_MAX_SIDE` | 1280 | Longest side of the screenshot after downscaling |
 | `UI_TREE_TIMEOUT_MS` | 1500 | Time limit for reading the UI tree |
 | `BROWSER_PAGE_ACCESSIBILITY` | true | When the focused window is Chrome or Edge, ask it to expose the web page to the UI tree (it keeps doing so until the browser closes). `false`: page content comes from the screenshot only |
+| `BROWSER_PROFILE_DIRECTORY` | empty | Folder of the "HeyLazzy Test" browser profile. Empty: `open_app` never starts a browser. See [Browser test profile](#browser-test-profile) |
 | `UI_TREE_INCLUDE_OTHER_WINDOWS` | false | `false`: the tree lists only the focused window's elements plus one title line per other open window. `true`: other windows' elements are listed too |
 
 ### Measuring perception
@@ -145,6 +244,9 @@ npm run typecheck
 npm run format:check
 ```
 
+If every Vitest file fails with "failed to find the runner", the terminal's current folder
+starts with a lowercase drive letter (`c:`). Run `cd C:\...` with a capital letter.
+
 ## Repo guards
 
 - **Pre-commit hook** (`.githooks/pre-commit` -> `scripts/check_secrets.py`): blocks commits
@@ -173,4 +275,6 @@ scripts/        Repo tooling (secrets check)
 
 ## Safety during development
 
-Run real tasks only inside a test VM or a test Windows user account — never on your real files.
+Actions you choose yourself in the debug panel may run on your own account, limited to Notepad
+and `Documents\heylazzy-test`. From M4 on, any run where the AI chooses the actions happens
+only in a separate Windows account or a VM — never on your real files.
