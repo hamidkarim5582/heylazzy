@@ -238,6 +238,12 @@ M4 must have, **before the model's first live run**:
 M4 notes: the agent loop runs its actions through `ActionRunner` and calls
 `PageAccessibility.end_task()` when a task ends. See `docs/PRD.md` and `docs/architecture.md`.
 
+## Future plans
+
+Future (after MVP): a Chrome/Edge extension for web tasks — standalone and/or paired with
+the desktop app via native messaging. Keep the safety policy, action schema, model layer
+and system prompt independent of Windows-specific code so they can be reused.
+
 ## Open questions
 
 - Is "HeyLazzy" the final product name? (Check trademark, domain and app-store availability.)
