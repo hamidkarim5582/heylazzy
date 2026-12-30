@@ -3,7 +3,13 @@
 // sends requests such as screen captures. Reports status changes to the window.
 import type { AgentStatus } from '../src/shared/agentStatus';
 import { AGENT_HOST, DEFAULT_AGENT_PORT } from '../src/shared/appInfo';
-import type { CaptureErrorCode, CaptureOutcome, RunErrorCode, RunOutcome } from '../src/shared/ipc';
+import type {
+  CaptureErrorCode,
+  CaptureOutcome,
+  RunErrorCode,
+  RunOutcome,
+  TaskOutcome,
+} from '../src/shared/ipc';
 import {
   MAX_CAPTURE_DELAY_MS,
   PROTOCOL_VERSION,
@@ -15,7 +21,10 @@ import type {
   CaptureResult,
   ConfirmRequest,
   Message,
+  ModelInfo,
   RunStateChanged,
+  TaskStep,
+  UserQuestion,
 } from '../src/shared/protocol';
 
 export interface SocketHandlers {
@@ -38,6 +47,9 @@ export interface AgentBridgeOptions {
   onStatus(status: AgentStatus): void;
   onRunState?(state: RunStateChanged): void;
   onConfirmRequest?(request: ConfirmRequest): void;
+  onModel?(model: ModelInfo): void;
+  onTaskStep?(step: TaskStep): void;
+  onQuestion?(question: UserQuestion): void;
   openSocket?: OpenSocket;
   minRetryMs?: number;
   maxRetryMs?: number;
@@ -98,6 +110,9 @@ export class AgentBridge {
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingCapture>();
   private readonly runs = new Map<number, (outcome: RunOutcome) => void>();
+  private readonly tasks = new Map<number, (outcome: TaskOutcome) => void>();
+  private readonly accounts = new Map<number, (ok: boolean) => void>();
+  private model: ModelInfo | null = null;
   private readonly stops = new Map<number, (wasRunning: boolean | null) => void>();
   private readonly openSocket: OpenSocket;
   private readonly minRetryMs: number;
@@ -114,6 +129,10 @@ export class AgentBridge {
 
   getStatus(): AgentStatus {
     return this.status;
+  }
+
+  getModel(): ModelInfo | null {
+    return this.model;
   }
 
   start(): void {
@@ -157,6 +176,31 @@ export class AgentBridge {
     });
   }
 
+  /** Carries out a task. No time limit here, as for `runActions`. */
+  runTask(task: string, script: string | null): Promise<TaskOutcome> {
+    if (this.status !== 'connected' || !this.socket) {
+      return Promise.resolve({ ok: false, error: 'not_connected' });
+    }
+    const id = this.nextRequestId++;
+    return new Promise((resolve) => {
+      this.tasks.set(id, resolve);
+      this.send({ type: 'task_request', id, task, script });
+    });
+  }
+
+  answerQuestion(id: number, text: string | null): void {
+    if (this.status === 'connected') this.send({ type: 'user_answer', id, text });
+  }
+
+  confirmAccount(account: string): Promise<boolean> {
+    if (this.status !== 'connected' || !this.socket) return Promise.resolve(false);
+    const id = this.nextRequestId++;
+    return new Promise((resolve) => {
+      this.accounts.set(id, resolve);
+      this.send({ type: 'confirm_account', id, account });
+    });
+  }
+
   /** Resolves with whether a run was active, or null if the agent cannot be reached. */
   stopRun(): Promise<boolean | null> {
     if (this.status !== 'connected' || !this.socket) return Promise.resolve(null);
@@ -165,6 +209,10 @@ export class AgentBridge {
       this.stops.set(id, resolve);
       this.send({ type: 'stop', id });
     });
+  }
+
+  pauseRun(): void {
+    if (this.status === 'connected') this.send({ type: 'pause' });
   }
 
   resumeRun(): void {
@@ -206,6 +254,7 @@ export class AgentBridge {
       case 'hello_ack':
         if (message.protocol_version === PROTOCOL_VERSION) {
           this.retryMs = this.minRetryMs;
+          this.setModel(message.model);
           this.setStatus('connected');
         }
         break;
@@ -223,6 +272,20 @@ export class AgentBridge {
         break;
       case 'confirm_request':
         this.options.onConfirmRequest?.(message);
+        break;
+      case 'task_step':
+        this.options.onTaskStep?.(message);
+        break;
+      case 'user_question':
+        this.options.onQuestion?.(message);
+        break;
+      case 'task_result':
+        this.settleTask(message.id, { ok: true, result: message });
+        break;
+      case 'account_confirmed':
+        if (message.ok && this.model) this.setModel({ ...this.model, account_confirmed: true });
+        this.accounts.get(message.id)?.(message.ok);
+        this.accounts.delete(message.id);
         break;
       case 'stopped':
         this.stops.get(message.id)?.(message.was_running);
@@ -244,12 +307,23 @@ export class AgentBridge {
       const busy = code === 'busy';
       this.settle(id, { ok: false, error: busy ? 'busy' : 'capture_failed' });
       this.settleRun(id, { ok: false, error: busy ? 'busy' : 'failed' });
+      this.settleTask(id, { ok: false, error: busy ? 'busy' : 'failed' });
     }
   }
 
   private settleRun(id: number, outcome: RunOutcome): void {
     this.runs.get(id)?.(outcome);
     this.runs.delete(id);
+  }
+
+  private settleTask(id: number, outcome: TaskOutcome): void {
+    this.tasks.get(id)?.(outcome);
+    this.tasks.delete(id);
+  }
+
+  private setModel(model: ModelInfo | null): void {
+    this.model = model;
+    if (model) this.options.onModel?.(model);
   }
 
   private settle(id: number, outcome: CaptureOutcome): void {
@@ -263,6 +337,9 @@ export class AgentBridge {
   private failAllPending(error: CaptureErrorCode & RunErrorCode): void {
     for (const id of [...this.pending.keys()]) this.settle(id, { ok: false, error });
     for (const id of [...this.runs.keys()]) this.settleRun(id, { ok: false, error });
+    for (const id of [...this.tasks.keys()]) this.settleTask(id, { ok: false, error });
+    for (const resolve of this.accounts.values()) resolve(false);
+    this.accounts.clear();
     for (const resolve of this.stops.values()) resolve(null);
     this.stops.clear();
   }

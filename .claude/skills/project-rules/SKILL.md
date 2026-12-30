@@ -19,7 +19,11 @@ Read `CLAUDE.md` first; this skill adds the how-to detail. Safety rules are in t
 | `agent/agent/session.py` | Session token: from stdin (`--token-stdin`) or dev env var; `tokens_match` |
 | `agent/agent/perception/` | `geometry.py` (coordinate maths), `screenshot.py` (mss + Pillow), `ui_tree.py` (uiautomation, fakeable `ElementSource`), `uia_cache.py` (batched reads), `tree_select.py` (noise filtering, browser UI trimming), `browser.py` (Chrome/Edge page accessibility), `capture.py` (`Perceiver`), `dpi.py`, `measure.py` |
 | `agent/agent/actions/` | `schema.py` (action types + JSON schemas), `executor.py` (finds the target again, acts), `runner.py` (confirm, stop, pause), `control.py` (the gate all input passes), `targets.py`, `screen.py`, `input.py`, `user_input.py`, `apps.py` |
-| `agent/agent/models/` | `base.py` (`AgentModel`), one file per provider |
+| `agent/agent/models/` | `base.py` (`AgentModel`, `ModelSession`), `pricing.py`, one file per model (`claude.py`, `scripted.py`). Nothing about Windows in here |
+| `agent/agent/tasks.py` | Picks the model from `AGENT_MODEL`; missing key, test account |
+| `agent/agent/screen_text.py` | Capture -> what the model gets, suspicious text withheld |
+| `agent/agent/platform_windows.py` | `ENVIRONMENT` for the model, `SCRIPT_RULES` for scripts |
+| `agent/scripts/` | YAML scripts for `AGENT_MODEL=scripted` |
 | `agent/agent/safety/` | `policy.py` (risk rules), `secrets_guard.py` (passwords, cards, codes), `injection.py` (on-screen instructions, M4) |
 | `agent/agent/logging/` | `step_log.py` — import as `agent.logging.step_log`, never bare `logging` |
 | `agent/tests/` | pytest; `test_policy.py` holds one test per safety rule |
@@ -69,14 +73,16 @@ tool definitions, and add the type to the desktop confirmation dialog text in `s
 
 ## Adding a model adapter
 
-1. Create `agent/agent/models/<provider>.py` with a class implementing `AgentModel`
-   (`async def next_action(task, screenshot_png, ui_tree, history) -> Action`).
+1. Create `agent/agent/models/<provider>.py` with a class implementing `AgentModel`: `start(task,
+   environment)` returns a `ModelSession` whose `next(observation)` gives one `ModelTurn`. The
+   session keeps the conversation itself and only ever adds to it.
 2. Only this file may import the provider SDK. It converts provider output into our `Action`
    types and rejects anything it cannot map (never pass raw provider actions through).
 3. Use prompt caching for the system prompt and history where the provider supports it.
-4. Return token counts and cost so `step_log.py` can record them per step.
-5. Register it in the factory that reads `AGENT_MODEL` (`claude|gemini|own`) and add the
-   key name (never the value) to `.env.example`.
+4. Return tokens and cost in `ModelTurn.usage` (prices in `pricing.py`). `max_cost` must be the
+   worst case: the budget check relies on it. Raise `ModelError` with a stable code.
+5. Register it in `agent/agent/tasks.py`, set `live = True`, and add the key name (never the
+   value) to `.env.example`. Read the key from `.env` only (`config.py`), never `os.environ`.
 6. Tests: map recorded provider responses (fixtures) to `Action`s; no network in unit tests.
 
 ## After every milestone

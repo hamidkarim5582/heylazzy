@@ -18,10 +18,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from agent.actions.schema import (
-    Action,
+    AskUser,
     Click,
+    Done,
     DoubleClick,
     Hotkey,
+    ModelAction,
     OpenApp,
     PressKey,
     RightClick,
@@ -69,6 +71,7 @@ class Rule(StrEnum):
     POSSIBLE_CODE = "possible_code"
     CHANGES_VALUE = "changes_value"
     SENSITIVE_PROGRAM = "sensitive_program"
+    SUSPICIOUS_SCREEN = "suspicious_screen"
     # needs approval: not recognised
     UNKNOWN_PROGRAM = "unknown_program"
     UNKNOWN_TARGET = "unknown_target"
@@ -94,6 +97,7 @@ class ActionContext:
     own_window: bool = False  # the window belongs to HeyLazzy itself
     element: ElementFacts | None = None  # click target, or the focused element for keys
     recent_text: str = field(default="", repr=False)  # just typed by earlier actions
+    suspicious_screen: bool = False  # on-screen instructions were found during this task
 
 
 @dataclass(frozen=True)
@@ -333,7 +337,7 @@ def _scroll(context: ActionContext) -> Decision:
     return SAFE
 
 
-def _in_window(action: Action, context: ActionContext) -> Decision:
+def _in_window(action: ModelAction, context: ActionContext) -> Decision:
     """Actions aimed at a window. Anything not named here needs approval."""
     if isinstance(action, TypeText):  # checks for secrets first, then the program
         return _type_text(action, context)
@@ -356,7 +360,17 @@ def _in_window(action: Action, context: ActionContext) -> Decision:
     return handler(context) if handler is not None else _ask(Rule.UNKNOWN_ACTION)
 
 
-def classify(action: Action, context: ActionContext) -> Decision:
+def classify(action: ModelAction, context: ActionContext) -> Decision:
+    decision = _classify(action, context)
+    harmless = isinstance(action, Wait | Scroll | AskUser | Done)
+    if context.suspicious_screen and decision.risk is Risk.SAFE and not harmless:
+        return _ask(Rule.SUSPICIOUS_SCREEN)  # the model may have read those instructions
+    return decision
+
+
+def _classify(action: ModelAction, context: ActionContext) -> Decision:
+    if isinstance(action, AskUser | Done):
+        return SAFE  # only talks to the user, never touches the screen
     if isinstance(action, Wait | OpenApp):
         return SAFE  # open_app only starts apps from a fixed list
     if context.own_window:

@@ -5,7 +5,7 @@ import type { Mock } from 'vitest';
 import { App } from './App';
 import type { AgentStatus } from './shared/agentStatus';
 import type { AppInfo, CaptureOutcome, HeyLazzyApi } from './shared/ipc';
-import type { ActionReport, CaptureResult } from './shared/protocol';
+import type { ActionReport, CaptureResult, ModelInfo, UserQuestion } from './shared/protocol';
 
 const RESULT: CaptureResult = {
   type: 'capture_result',
@@ -34,6 +34,17 @@ const RESULT: CaptureResult = {
   tree_ms: 312.6,
 };
 
+const MODEL: ModelInfo = {
+  name: 'claude',
+  live: true,
+  problem: null,
+  account: 'lazzytest',
+  account_confirmed: true,
+  budget_usd: 0.5,
+  max_steps: 25,
+  scripts: [],
+};
+
 const REPORT: ActionReport = {
   action_type: 'click',
   outcome: 'denied',
@@ -43,10 +54,17 @@ const REPORT: ActionReport = {
   ms: 80,
 };
 
+const INFO: AppInfo = {
+  debugPanel: true,
+  stopHotkeyReady: true,
+  animations: true,
+  solidPanels: false,
+};
+
 function fakeApi(
   initial: AgentStatus,
   outcome: CaptureOutcome = { ok: true, result: RESULT },
-  info: AppInfo = { debugPanel: true, stopHotkeyReady: true },
+  info: AppInfo = INFO,
 ): {
   api: HeyLazzyApi;
   emit: (status: AgentStatus) => void;
@@ -70,10 +88,19 @@ function fakeApi(
     getAppInfo: () => Promise.resolve(info),
     runActions,
     stopRun: () => Promise.resolve({ how: 'stopped', ms: 42 }),
+    pauseRun: vi.fn(),
     resumeRun: vi.fn(),
     getOverlay: () => Promise.resolve(null),
     onOverlay: () => () => undefined,
     answerConfirm: vi.fn(),
+    getModel: () => Promise.resolve(null),
+    onModel: () => () => undefined,
+    runTask: () => Promise.resolve({ ok: false, error: 'failed' }),
+    onTaskStep: () => () => undefined,
+    onQuestion: () => () => undefined,
+    answerQuestion: vi.fn(),
+    confirmAccount: () => Promise.resolve(false),
+    saveSettings: () => Promise.resolve('ok'),
   };
   return { api, emit: (status) => listener?.(status), captureScreen, runActions };
 }
@@ -83,15 +110,15 @@ afterEach(() => {
 });
 
 describe('App', () => {
-  it('shows "Agent connected" when the agent is connected', async () => {
+  it('shows "Ready" when the agent is connected', async () => {
     render(<App api={fakeApi('connected').api} />);
-    expect(await screen.findByText('Agent connected')).toBeTruthy();
+    expect(await screen.findByText('Ready')).toBeTruthy();
   });
 
   it('updates when the status changes', async () => {
     const { api, emit } = fakeApi('connected');
     render(<App api={api} />);
-    await screen.findByText('Agent connected');
+    await screen.findByText('Ready');
     act(() => {
       emit('disconnected');
     });
@@ -104,10 +131,53 @@ describe('App', () => {
   });
 });
 
+/** The debug tools have a page of their own. */
+async function openDeveloper(): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: 'Developer' }));
+}
+
+describe('questions', () => {
+  it('bring Home back, because the task waits for the answer', async () => {
+    const { api } = fakeApi('connected');
+    let ask: (question: UserQuestion | null) => void = () => undefined;
+    api.getModel = () => Promise.resolve(MODEL);
+    api.onQuestion = (listener) => {
+      ask = listener;
+      return () => undefined;
+    };
+    render(<App api={api} />);
+    await screen.findByText('Ready');
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(screen.queryByRole('textbox', { name: 'Your task' })).toBeNull();
+    act(() => {
+      ask({ type: 'user_question', id: 3, question: 'Which one?', secret: false, refused: false });
+    });
+    expect(screen.getByRole('textbox', { name: 'Answer' })).toBeTruthy();
+  });
+});
+
+describe('the look', () => {
+  it('uses solid panels without a graphics chip, and rests when not in use', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { api } = fakeApi('connected', undefined, { ...INFO, solidPanels: true });
+    const { container } = render(<App api={api} />);
+    await screen.findByText('Ready');
+    const app = container.querySelector<HTMLElement>('.app');
+    expect(app?.dataset).toMatchObject({ solid: 'true', moving: 'true' });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(app?.dataset.moving).toBe('false');
+    vi.restoreAllMocks();
+  });
+});
+
 describe('Capture screen', () => {
   it('is disabled until the agent is connected', async () => {
     render(<App api={fakeApi('disconnected').api} />);
     await screen.findByText('Agent not connected');
+    await openDeveloper();
     const button = screen.getByRole('button', { name: 'Capture screen' });
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });
@@ -115,7 +185,8 @@ describe('Capture screen', () => {
   it('shows the screenshot, the tree and the timings side by side', async () => {
     const { api, captureScreen } = fakeApi('connected');
     render(<App api={api} />);
-    await screen.findByText('Agent connected');
+    await screen.findByText('Ready');
+    await openDeveloper();
     fireEvent.click(screen.getByRole('button', { name: 'Capture screen' }));
     const image = await screen.findByAltText('Captured screenshot');
     expect(image.getAttribute('src')).toBe(`data:image/png;base64,${RESULT.screenshot_png_base64}`);
@@ -129,7 +200,8 @@ describe('Capture screen', () => {
   it('asks for a 3 s delay from the delayed button', async () => {
     const { api, captureScreen } = fakeApi('connected');
     render(<App api={api} />);
-    await screen.findByText('Agent connected');
+    await screen.findByText('Ready');
+    await openDeveloper();
     fireEvent.click(screen.getByRole('button', { name: 'Capture in 3 s' }));
     await screen.findByAltText('Captured screenshot');
     expect(captureScreen).toHaveBeenCalledWith(3000);
@@ -138,7 +210,8 @@ describe('Capture screen', () => {
   it('shows a readable error', async () => {
     const { api } = fakeApi('connected', { ok: false, error: 'timeout' });
     render(<App api={api} />);
-    await screen.findByText('Agent connected');
+    await screen.findByText('Ready');
+    await openDeveloper();
     fireEvent.click(screen.getByRole('button', { name: 'Capture screen' }));
     expect((await screen.findByRole('alert')).textContent).toBe('The capture took too long.');
   });
@@ -148,7 +221,7 @@ describe('Action debug panel', () => {
   async function captured(): Promise<ReturnType<typeof fakeApi>> {
     const fake = fakeApi('connected');
     render(<App api={fake.api} />);
-    await screen.findByText('Action debug');
+    await openDeveloper();
     fireEvent.click(screen.getByRole('button', { name: 'Capture screen' }));
     await screen.findByAltText('Captured screenshot');
     return fake;
@@ -162,15 +235,16 @@ describe('Action debug panel', () => {
   };
 
   it('is not shown outside development builds', async () => {
-    const info = { debugPanel: false, stopHotkeyReady: true };
+    const info = { ...INFO, debugPanel: false };
     render(<App api={fakeApi('connected', undefined, info).api} />);
-    await screen.findByText('Agent connected');
+    await screen.findByText('Ready');
     await act(() => Promise.resolve());
     expect(screen.queryByText('Action debug')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Developer' })).toBeNull();
   });
 
   it('warns when the stop hotkey is taken', async () => {
-    const info = { debugPanel: true, stopHotkeyReady: false };
+    const info = { ...INFO, stopHotkeyReady: false };
     render(<App api={fakeApi('connected', undefined, info).api} />);
     expect((await screen.findByRole('alert')).textContent).toContain('Ctrl+Alt+S');
   });

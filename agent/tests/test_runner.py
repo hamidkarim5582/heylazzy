@@ -337,6 +337,30 @@ async def test_input_during_the_confirmation_does_not_pause() -> None:
     assert "paused" not in [s[0] for s in bench.app.states]
 
 
+async def test_the_pause_button_pauses_until_resume() -> None:
+    bench = Bench()
+    bench.runner.pause()  # nothing runs yet: harmless
+    task = bench.start({"type": "wait", "seconds": 0.2}, HELLO)
+    await until(lambda: bench.app.last == "running")
+    bench.runner.pause()
+    await until(lambda: bench.app.last == "paused")
+    assert bench.app.states[-1] == ("paused", 0, "button")
+    await asyncio.sleep(0.4)
+    assert bench.device.events == [] and not task.done()
+    await bench.runner.resume()
+    assert [o.outcome for o in await asyncio.wait_for(task, 5)] == ["done", "done"]
+
+
+async def test_the_pause_button_does_not_keep_a_question_open() -> None:
+    """A paused question would never time out, and no answer must mean no."""
+    bench = Bench(confirm_timeout_s=0.2)
+    task = bench.start(ENTER_IN_MENU)
+    await until(lambda: bool(bench.app.requests))
+    bench.runner.pause()
+    assert [o.outcome for o in await asyncio.wait_for(task, 5)] == ["confirm_timeout"]
+    assert bench.device.events == []
+
+
 async def test_resume_without_a_pause_does_nothing() -> None:
     await Bench().runner.resume()
 

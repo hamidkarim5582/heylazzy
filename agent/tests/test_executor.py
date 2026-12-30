@@ -21,7 +21,7 @@ from action_fakes import (
 )  # fmt: skip
 
 from agent.actions.control import Phase, RunControl, Stopped
-from agent.actions.executor import Executor, Inspection
+from agent.actions.executor import Executor, Inspection, RunFacts
 from agent.actions.schema import action_adapter
 from agent.actions.targets import ActionError, CaptureSnapshot
 from agent.safety.policy import Risk, Rule
@@ -46,11 +46,13 @@ class Bench:
 
     def inspect(self, action: dict[str, Any], recent: str = "") -> Inspection:
         parsed = action_adapter.validate_python(action)
-        return self.executor.inspect(Phase(self.control), parsed, self.snapshot, recent)
+        return self.executor.inspect(Phase(self.control), parsed, self.snapshot, RunFacts(recent))
 
     def perform(self, action: dict[str, Any], cleared: Inspection) -> bool | None:
         parsed = action_adapter.validate_python(action)
-        return self.executor.perform(Phase(self.control), parsed, self.snapshot, "", cleared)
+        return self.executor.perform(
+            Phase(self.control), parsed, self.snapshot, RunFacts(), cleared
+        )
 
     def run(self, action: dict[str, Any]) -> bool | None:
         """Inspect and perform as if approved."""

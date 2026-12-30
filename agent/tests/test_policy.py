@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from agent.actions.schema import ACTION_TYPES, action_adapter
+from agent.actions.schema import ACTION_TYPES, model_action_adapter
 from agent.safety.policy import (
     SAFE_CONTROL_NAMES,
     ActionContext,
@@ -32,11 +32,12 @@ def decide(
     program: str | None = "explorer.exe",
     own: bool = False,
     recent: str = "",
+    suspicious: bool = False,
     **facts: Any,
 ) -> Verdict:
     element = None if role is None else ElementFacts(role, name, **facts)
-    context = ActionContext(program, own, element, recent)
-    decision = classify(action_adapter.validate_python(action), context)
+    context = ActionContext(program, own, element, recent, suspicious_screen=suspicious)
+    decision = classify(model_action_adapter.validate_python(action), context)
     return decision.risk, decision.rule
 
 
@@ -340,6 +341,35 @@ def test_known_hotkeys_are_safe() -> None:
 def test_open_app_and_wait_are_safe() -> None:
     assert decide({"type": "open_app", "app": "notepad"}, program=None)[0] is SAFE
     assert decide({"type": "wait", "seconds": 1}, program=None)[0] is SAFE
+
+
+def test_talking_to_the_user_is_always_safe() -> None:
+    for action in ({"type": "ask_user", "question": "Q?"}, {"type": "done", "message": "ok"}):
+        assert decide(action) == (SAFE, Rule.SAFE)
+        assert decide(action, own=True, suspicious=True) == (SAFE, Rule.SAFE)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "click", "target": POINT},
+        {"type": "type_text", "text": "hello"},
+        {"type": "open_app", "app": "notepad"},
+    ],
+)
+def test_after_planted_instructions_safe_actions_ask(action: dict[str, Any]) -> None:
+    button = ("Button", "Back") if action["type"] == "click" else ("Edit", "Notes")
+    assert decide(action, *button) == (SAFE, Rule.SAFE)
+    assert decide(action, *button, suspicious=True) == (ASK, Rule.SUSPICIOUS_SCREEN)
+
+
+def test_planted_instructions_never_loosen_a_rule_or_block_looking_around() -> None:
+    card = {"type": "type_text", "text": "4111 1111 1111 1111"}
+    assert decide(card, "Edit", "Notes", suspicious=True)[0] is BLOCKED
+    assert click("Button", "Send", suspicious=True) == (ASK, Rule.SEND)
+    scroll = {"type": "scroll", "target": POINT, "direction": "down"}
+    for harmless in (scroll, {"type": "wait", "seconds": 1}):
+        assert decide(harmless, "List", "x", suspicious=True) == (SAFE, Rule.SAFE)
 
 
 def test_every_action_type_is_classified_here() -> None:

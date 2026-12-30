@@ -37,7 +37,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from agent.perception.browser import domain_of, is_browser
@@ -131,6 +131,7 @@ class TreeElement:
     runtime_id: tuple[int, ...]
     in_page: bool
     window: int  # handle of the top-level window
+    value: str | None = field(default=None, repr=False)  # full text; None for passwords
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,7 @@ class TreeResult:
     elements: tuple[TreeElement, ...] = ()
     window: int = 0  # handle of the focused top-level window
     program: str | None = None  # its program file name
+    other_titles: tuple[str, ...] = field(default=(), repr=False)  # as listed in `text`
 
 
 @dataclass(frozen=True)
@@ -234,6 +236,7 @@ def render(
         dropped=dropped,
         page_domain=page_domain,
         elements=tuple(_element(n, p) for n, p in enumerate(ordered, start=1)),
+        other_titles=tuple(s.title for s in others),
     )
 
 
@@ -248,6 +251,7 @@ def _element(number: int, picked: _Picked) -> TreeElement:
         runtime_id=info.runtime_id,
         in_page=picked.in_page,
         window=picked.window,
+        value=None if info.is_password else info.value,
     )
 
 

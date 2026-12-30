@@ -14,12 +14,16 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from agent.actions.runner import Outcome, RunState
-from agent.actions.schema import Action
+from agent.actions.schema import Action, ModelAction
+from agent.loop import End, Phase
+from agent.models.base import ProblemCode
 from agent.safety.policy import Risk, Rule
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 5
 MAX_CAPTURE_DELAY_MS = 10_000
 MAX_ACTIONS_PER_RUN = 10
+MAX_TASK_CHARS = 2000
+MAX_ANSWER_CHARS = 1000
 
 
 class _Message(BaseModel):
@@ -36,12 +40,34 @@ class Hello(_Message):
     app_pid: int = Field(gt=0)  # the app's windows are off limits for actions
 
 
+class ScriptInfo(_Message):
+    """A script for `AGENT_MODEL=scripted`, for the picker in the command box."""
+
+    id: str
+    title: str
+    task: str
+
+
+class ModelInfo(_Message):
+    """Which model runs tasks, and what is in the way, if anything. Never the API key."""
+
+    name: str
+    live: bool  # an AI chooses the actions: costs money, needs the test account
+    problem: ProblemCode | None = None
+    account: str  # the Windows account the agent runs in
+    account_confirmed: bool
+    budget_usd: float
+    max_steps: int
+    scripts: tuple[ScriptInfo, ...] = ()
+
+
 class HelloAck(_Message):
     """Agent -> desktop app: reply to `hello` when the version and token are right."""
 
     type: Literal["hello_ack"] = "hello_ack"
     agent_version: str
     protocol_version: int
+    model: ModelInfo
 
 
 class Ping(_Message):
@@ -137,7 +163,88 @@ class RunStateChanged(_Message):
     state: RunState
     index: int
     total: int
-    reason: Literal["mouse", "keyboard"] | None = None  # why it paused
+    reason: Literal["mouse", "keyboard", "button"] | None = None  # why it paused
+
+
+class TaskRequest(_Message):
+    """Desktop app -> agent: carry out a task. `script` only with the scripted model."""
+
+    type: Literal["task_request"] = "task_request"
+    id: int
+    task: str = Field(default="", max_length=MAX_TASK_CHARS, repr=False)
+    script: str | None = None
+
+
+class TaskStep(_Message):
+    """Agent -> desktop app: the current step, sent again whenever it changes.
+
+    `program`, `window` and `note` can contain screen content.
+    """
+
+    type: Literal["task_step"] = "task_step"
+    step: int
+    phase: Phase
+    program: str
+    window: str = Field(repr=False)
+    elements: int
+    suspicious: bool
+    action: ModelAction | None = None
+    note: str = Field(default="", repr=False)
+    outcome: Outcome | Literal["invalid_action", "answered", "user_took_over"] | None = None
+    risk: Risk | None = None
+    rule: Rule | None = None
+    verified: bool | None = None
+    step_cost_usd: float
+    total_cost_usd: float
+
+
+class UserQuestion(_Message):
+    """Agent -> desktop app: the model asks the user something.
+
+    With `secret`, the user enters the value into the other program, not here. `refused`:
+    the last answer looked like a password or number and was thrown away.
+    """
+
+    type: Literal["user_question"] = "user_question"
+    id: int
+    question: str = Field(repr=False)
+    secret: bool
+    refused: bool
+
+
+class UserAnswer(_Message):
+    """Desktop app -> agent. `text` is None if the user closed the question."""
+
+    type: Literal["user_answer"] = "user_answer"
+    id: int
+    text: str | None = Field(default=None, max_length=MAX_ANSWER_CHARS, repr=False)
+
+
+class TaskResult(_Message):
+    """Agent -> desktop app: the task is over, or did not start (`not_started`)."""
+
+    type: Literal["task_result"] = "task_result"
+    id: int
+    end: End
+    problem: ProblemCode | None = None
+    message: str = Field(default="", repr=False)
+    steps: int = 0
+    tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class ConfirmAccount(_Message):
+    """Desktop app -> agent: the user confirmed that `account` is the test account."""
+
+    type: Literal["confirm_account"] = "confirm_account"
+    id: int
+    account: str
+
+
+class AccountConfirmed(_Message):
+    type: Literal["account_confirmed"] = "account_confirmed"
+    id: int
+    ok: bool
 
 
 class ConfirmRequest(_Message):
@@ -170,6 +277,12 @@ class StoppedMessage(_Message):
     type: Literal["stopped"] = "stopped"
     id: int
     was_running: bool
+
+
+class Pause(_Message):
+    """Desktop app -> agent: the user pressed Pause."""
+
+    type: Literal["pause"] = "pause"
 
 
 class Resume(_Message):
@@ -206,10 +319,18 @@ Message = Annotated[
     | RunRequest
     | RunResult
     | RunStateChanged
+    | TaskRequest
+    | TaskStep
+    | UserQuestion
+    | UserAnswer
+    | TaskResult
+    | ConfirmAccount
+    | AccountConfirmed
     | ConfirmRequest
     | ConfirmResponse
     | Stop
     | StoppedMessage
+    | Pause
     | Resume
     | ErrorMessage,
     Field(discriminator="type"),

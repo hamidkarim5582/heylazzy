@@ -60,7 +60,8 @@ Electron app (TypeScript + React)          Python agent (local process)
 | Screenshot | `mss` (downscale with Pillow before sending to the model) |
 | Accessibility tree | `uiautomation` (Windows UI Automation) |
 | Mouse & keyboard | UI Automation patterns when an element is known; else `pyautogui` for the mouse and Win32 `SendInput` for keys and text (works with any keyboard layout and Urdu) |
-| Main model | Claude Sonnet 5.5 via the Anthropic API with the computer-use tool (model id `claude-sonnet-5-5`; check Anthropic's docs for the current computer-use tool version string) |
+| Main model | Claude Sonnet 5.5 via the Anthropic API (`anthropic` SDK) with the computer-use tool: model id `claude-sonnet-5-5`, tool `computer_toolset_20260801`, no beta header (checked 2026-12-30) |
+| Test model | `scripted`: replays YAML files with PyYAML (+ `types-PyYAML`), no AI and no cost |
 | Backup model | Gemini Flash with computer use, behind the same interface |
 | Speech-to-text | Deepgram streaming (verify Urdu support; fallback: a Whisper-based API) |
 | Tests | `pytest` (agent), `vitest` (desktop) |
@@ -87,27 +88,34 @@ heylazzy/
 │   │   ├── package.json
 │   │   ├── electron/           # main process: main.ts, preload.ts, hotkeys.ts, agentBridge.ts,
 │   │   │                       #   agentProcess.ts (launches the agent, session token),
-│   │   │                       #   runControls.ts (run/stop/confirm), overlayWindow.ts,
+│   │   │                       #   runControls.ts (run/stop/confirm), settings.ts (saved
+│   │   │                       #   settings), overlayWindow.ts, overlayLayout.ts,
 │   │   │                       #   overlayClicks.ts (clicks without taking focus)
 │   │   └── src/                # renderer: App.tsx, components/, hooks/, shared/protocol.ts
 │   └── server/                 # Phase 2 cloud proxy (FastAPI) — empty README for now
 ├── agent/
 │   ├── pyproject.toml
+│   ├── scripts/                # example scripts for AGENT_MODEL=scripted (YAML)
 │   ├── agent/
 │   │   ├── main.py             # starts the local WebSocket server
 │   │   ├── config.py           # settings from env
 │   │   ├── protocol.py         # message types shared with the desktop app
 │   │   ├── session.py          # session token (stdin / dev env var), constant-time check
 │   │   ├── loop.py             # the agent loop
+│   │   ├── tasks.py            # picks the model; may a task start at all?
+│   │   ├── live_account.py     # one-time test-account confirmation (rule 9)
+│   │   ├── screen_text.py      # capture -> what the model gets, suspicious text withheld
+│   │   ├── platform_windows.py # what models may know about Windows; where scripts may act
 │   │   ├── perception/         # dpi.py, geometry.py, screenshot.py, ui_tree.py, capture.py,
 │   │   │                       #   uia_cache.py, tree_select.py, browser.py, tokens.py, windows.py,
 │   │   │                       #   measure.py
 │   │   ├── actions/            # schema.py (action types), executor.py, runner.py (confirm, stop,
 │   │   │                       #   pause), control.py, targets.py, screen.py, input.py, apps.py,
 │   │   │                       #   user_input.py (hooks), hook_check.py
-│   │   ├── models/             # base.py (AgentModel), claude.py, gemini.py, own_model.py
+│   │   ├── models/             # base.py (AgentModel), claude.py, scripted.py, pricing.py,
+│   │   │                       #   gemini.py, own_model.py (not built yet)
 │   │   ├── voice/              # stt.py
-│   │   ├── safety/             # policy.py (risk rules), secrets_guard.py, injection.py (M4)
+│   │   ├── safety/             # policy.py (risk rules), secrets_guard.py, injection.py
 │   │   ├── prompts/            # system_prompt.md
 │   │   └── logging/            # step_log.py
 │   └── tests/                  # + fixtures/ (fake UI trees as JSON, no real screen data)
@@ -116,7 +124,8 @@ heylazzy/
 │   └── run_evals.py
 └── docs/
     ├── PRD.md
-    └── architecture.md
+    ├── architecture.md
+    └── live-test-account.md    # separate Windows account for live AI runs
 ```
 
 ## Non-negotiable safety rules
@@ -149,9 +158,12 @@ ask the human first.
 8. **Do not store screenshots or audio** beyond the current task, except in the local step
    log when the user turns on debug logging.
 9. **Live runs during development.** Manual debug actions (M3) may run on the developer's
-   account limited to Notepad and the test folder (`Documents\heylazzy-test`); any run where
-   the AI chooses actions (M4+) must use a separate Windows account or a VM. Never on the
-   developer's real files.
+   account limited to Notepad and the test folder (`Documents\heylazzy-test`). So may
+   **scripted** runs (`AGENT_MODEL=scripted`), with the same limit, which the agent enforces
+   (`platform_windows.SCRIPT_RULES`). Any run where the AI chooses actions (M4+) must use a
+   separate Windows account or a VM (`docs/live-test-account.md`). Before the first such run in
+   each Windows account the app shows the account's name and the user confirms that it is the
+   test account. Never on the developer's real files.
 10. **Scripts, diagnostics and tests never list or read other windows' titles or tabs.**
     The only exception is the "Other open windows" summary inside a real capture (the
     agent's capture and the Capture screen debug view). Tests use saved fixtures. A
@@ -166,13 +178,25 @@ All model calls go through `AgentModel` in `agent/agent/models/base.py`:
 
 ```python
 class AgentModel(Protocol):
-    async def next_action(self, task: str, screenshot_png: bytes, ui_tree: str,
-                          history: list[Step]) -> Action: ...
+    name: str
+    live: bool  # an AI chooses the actions: costs money, needs the test account (rule 9)
+    def start(self, task: str, environment: Environment) -> ModelSession: ...
+
+class ModelSession(Protocol):  # one per task
+    def max_cost(self, observation: Observation) -> float: ...  # checked against the budget
+    async def next(self, observation: Observation) -> ModelTurn: ...  # one action + its cost
+    async def close(self) -> None: ...
 ```
 
+One session per task, because some models require earlier messages to come back unchanged: the
+session keeps the history, only ever adds to it, and gets the task once. Nothing in `models/`
+or the system prompt may mention Windows; that comes in through `Environment`.
+
 The rest of the app must never import a provider SDK directly. Switching models is one
-setting (`AGENT_MODEL=claude|gemini|own`). Use prompt caching for the system prompt and
-history. Log tokens and cost per step.
+setting (`AGENT_MODEL=claude|scripted|gemini|own`). Use prompt caching for the system prompt and
+history. Log tokens and cost per step. Before each call the most it can cost is checked against
+`TASK_BUDGET_USD` (default 0.50). API keys are read from `.env` only and never put into the
+process environment.
 
 ## Coding conventions
 
@@ -227,16 +251,15 @@ python evals/run_evals.py         # runs the task suite, prints success rate
 
 ## Current phase
 
-Phase 1, Milestone 4 (model + loop) — next; plan to be agreed. M1 (scaffolding), M2
-(perception) and M3 (actions + safety) are done; the M3 live tests by hand (README, "Testing
-actions by hand") all passed on 2026-12-29.
+Phase 1, Milestone 4 (model + loop): built and tested with fakes on 2026-12-30, without an API
+key. M1 (scaffolding), M2 (perception) and M3 (actions + safety) are done.
 
-M4 must have, **before the model's first live run**:
-- `safety/injection.py` finished and tested (moved from M3);
-- a separate Windows account or VM (rule 9), with setup steps given to the user.
+The new light-blue screens are in, and the user's scripted hand tests passed on 2026-12-30.
 
-M4 notes: the agent loop runs its actions through `ActionRunner` and calls
-`PageAccessibility.end_task()` when a task ends. See `docs/PRD.md` and `docs/architecture.md`.
+Still to do for M4, by hand: the separate Windows account (`docs/live-test-account.md`). **No
+live AI runs until the user confirms that it is ready.**
+
+Then M5 (voice). See `docs/PRD.md` and `docs/architecture.md`.
 
 ## Future plans
 
@@ -249,4 +272,5 @@ and system prompt independent of Windows-specific code so they can be reused.
 - Is "HeyLazzy" the final product name? (Check trademark, domain and app-store availability.)
 - Does Deepgram's streaming model handle Urdu and Roman Urdu well enough? Test with 20 real
   voice notes before committing.
-- Exact computer-use tool version string for the Anthropic API (check the docs).
+- Cost per task: the estimate is about $0.20 per 10 steps, double the first goal. Options are in
+  `docs/architecture.md`, "Cost reduction (M6)"; measure real tasks first.

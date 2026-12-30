@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from agent.actions.schema import ElementTarget, PointTarget, Target
 from agent.actions.screen import LiveElement, Located, Screen, WindowFacts
@@ -26,6 +26,9 @@ from agent.perception.geometry import OutOfScreenError, Rect, ScreenGeometry
 from agent.perception.tree_select import INTERACTIVE_ROLES
 from agent.perception.ui_tree import ElementInfo, TreeElement
 from agent.safety.policy import TEXT_ROLES, ElementFacts
+
+if TYPE_CHECKING:
+    from agent.perception.capture import Capture
 
 FIND_LIMIT_S = 1.5
 CLICKABLE_ROLES = INTERACTIVE_ROLES | {"ListItem", "TreeItem", "DataItem", "Document"}
@@ -58,6 +61,16 @@ class CaptureSnapshot:
     window: int
     elements: tuple[TreeElement, ...]
     complete: bool  # the element list was not cut short
+
+    @classmethod
+    def of(cls, capture_id: int, capture: Capture) -> CaptureSnapshot:
+        return cls(
+            capture_id=capture_id,
+            geometry=capture.geometry,
+            window=capture.tree.window,
+            elements=capture.tree.elements,
+            complete=capture.tree.status == "complete",
+        )
 
 
 @dataclass(frozen=True)

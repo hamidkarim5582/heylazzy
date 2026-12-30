@@ -98,6 +98,11 @@ class Perceiver:
             capture = await self._capture_once()
         return replace(capture, page_retries=retries)
 
+    def end_task(self) -> None:
+        """Call when a task is over: the next one waits for its web pages again."""
+        if self._pages is not None:
+            self._pages.end_task()
+
     async def _capture_once(self) -> Capture:
         monitor = pick_monitor(await asyncio.to_thread(self._monitors), self._foreground())
         geometry = ScreenGeometry.for_monitor(monitor, self._max_side)

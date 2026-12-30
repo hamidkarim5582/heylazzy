@@ -13,6 +13,7 @@ from agent.actions.schema import (
     PointTarget,
     action_adapter,
     json_schemas,
+    model_action_adapter,
 )
 
 E3: dict[str, Any] = {"element": 3}
@@ -29,6 +30,10 @@ VALID: list[dict[str, Any]] = [
     {"type": "scroll", "target": P, "direction": "down", "amount": 20},
     {"type": "open_app", "app": "notepad"},
     {"type": "wait", "seconds": 0.5},
+]
+FOR_THE_MODEL: list[dict[str, Any]] = [
+    {"type": "ask_user", "question": "Which one?"},
+    {"type": "done", "message": "ہو گیا"},
 ]
 
 INVALID: list[dict[str, Any]] = [
@@ -57,6 +62,10 @@ INVALID: list[dict[str, Any]] = [
     {"type": "open_app", "app": r"C:\Windows\notepad.exe"},
     {"type": "wait", "seconds": 0},
     {"type": "wait", "seconds": 11},
+    {"type": "ask_user", "question": ""},
+    {"type": "ask_user", "question": "x" * 501},
+    {"type": "done"},
+    {"type": "done", "message": "x" * 501},
 ]
 
 
@@ -68,12 +77,21 @@ def test_valid_actions_round_trip(raw: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("raw", INVALID, ids=lambda r: ascii(r)[:60])
 def test_invalid_actions_are_refused(raw: dict[str, Any]) -> None:
+    for adapter in (action_adapter, model_action_adapter):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(raw)
+
+
+@pytest.mark.parametrize("raw", FOR_THE_MODEL, ids=lambda r: str(r["type"]))
+def test_ask_user_and_done_are_for_the_model_only(raw: dict[str, Any]) -> None:
+    action = model_action_adapter.validate_python(raw)
+    assert model_action_adapter.validate_json(model_action_adapter.dump_json(action)) == action
     with pytest.raises(ValidationError):
-        action_adapter.validate_python(raw)
+        action_adapter.validate_python(raw)  # the runner never gets them
 
 
 def test_every_type_has_valid_and_invalid_cases_and_a_schema() -> None:
-    assert {r["type"] for r in VALID} == set(ACTION_TYPES) == set(json_schemas())
+    assert {r["type"] for r in VALID + FOR_THE_MODEL} == set(ACTION_TYPES) == set(json_schemas())
     assert set(ACTION_TYPES) <= {r["type"] for r in INVALID}
 
 

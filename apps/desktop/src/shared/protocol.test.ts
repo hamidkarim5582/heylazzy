@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { parseMessage, serializeMessage } from './protocol';
-import type { Action, ActionReport, CaptureResult, ConfirmRequest, Message } from './protocol';
+import type {
+  Action,
+  ActionReport,
+  CaptureResult,
+  ConfirmRequest,
+  Message,
+  ModelInfo,
+  TaskResult,
+  TaskStep,
+} from './protocol';
 import { describeConfirmation } from './strings';
 
 const RESULT: CaptureResult = {
@@ -58,6 +67,44 @@ const CONFIRM: ConfirmRequest = {
   timeout_s: 60,
 };
 
+const MODEL: ModelInfo = {
+  name: 'scripted',
+  live: false,
+  problem: 'missing_api_key',
+  account: 'lazzytest',
+  account_confirmed: false,
+  budget_usd: 0.5,
+  max_steps: 25,
+  scripts: [{ id: 'hello', title: 'Hello', task: 'Say hello' }],
+};
+const STEP: TaskStep = {
+  type: 'task_step',
+  step: 1,
+  phase: 'finished',
+  program: 'notepad.exe',
+  window: 'Untitled',
+  elements: 9,
+  suspicious: true,
+  action: { type: 'ask_user', question: 'Which?' },
+  note: 'why',
+  outcome: 'user_took_over',
+  risk: null,
+  rule: 'suspicious_screen',
+  verified: null,
+  step_cost_usd: 0.01,
+  total_cost_usd: 0.02,
+};
+const TASK_RESULT: TaskResult = {
+  type: 'task_result',
+  id: 8,
+  end: 'model_error',
+  problem: 'offline',
+  message: '',
+  steps: 2,
+  tokens: 10,
+  cost_usd: 0.02,
+};
+
 // Characters around screen text that keep its writing direction to itself.
 const OPEN = String.fromCharCode(0x2068);
 const CLOSE = String.fromCharCode(0x2069);
@@ -87,11 +134,23 @@ describe('protocol', () => {
       {
         type: 'hello',
         client: 'desktop',
-        protocol_version: 3,
+        protocol_version: 5,
         token: 't'.repeat(64),
         app_pid: 12,
       },
-      { type: 'hello_ack', agent_version: '0.1.0', protocol_version: 2 },
+      { type: 'hello_ack', agent_version: '0.1.0', protocol_version: 5, model: MODEL },
+      { type: 'hello_ack', agent_version: '0.1.0', protocol_version: 3, model: null },
+      { type: 'task_request', id: 8, task: 'نوٹ لکھو', script: null },
+      { type: 'task_request', id: 8, task: '', script: 'hello' },
+      STEP,
+      { ...STEP, action: { type: 'done', message: 'ok' }, outcome: 'answered' },
+      { ...STEP, action: ACTIONS[0] ?? null, outcome: 'denied', risk: 'needs_approval' },
+      { type: 'user_question', id: 9, question: 'Which?', secret: false, refused: true },
+      { type: 'user_answer', id: 9, text: 'blue' },
+      { type: 'user_answer', id: 9, text: null },
+      TASK_RESULT,
+      { type: 'confirm_account', id: 10, account: 'lazzytest' },
+      { type: 'account_confirmed', id: 10, ok: true },
       { type: 'ping', id: 1 },
       { type: 'pong', id: 1 },
       { type: 'capture_request', id: 4, delay_ms: 3000 },
@@ -105,6 +164,7 @@ describe('protocol', () => {
       { type: 'confirm_response', id: 6, allow: false },
       { type: 'stop', id: 7 },
       { type: 'stopped', id: 7, was_running: true },
+      { type: 'pause' },
       { type: 'resume' },
     ];
     for (const message of messages) {
@@ -127,6 +187,10 @@ describe('protocol', () => {
     '{"type":"run_request","id":1,"actions":[{"type":"format_disk"}]}',
     '{"type":"run_request","id":1,"actions":[{"type":"click"}]}',
     '{"type":"run_result","id":1,"reports":[{"action_type":"click","outcome":"?","ms":1}]}',
+    '{"type":"run_request","id":1,"actions":[{"type":"done","message":"x"}]}',
+    '{"type":"task_step","step":1,"phase":"dreaming"}',
+    '{"type":"task_result","id":1,"end":"exploded"}',
+    '{"type":"user_question","id":1,"question":"x"}',
   ])('rejects %s', (raw) => {
     expect(parseMessage(raw)).toBeNull();
   });

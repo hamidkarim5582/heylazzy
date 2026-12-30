@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from typing import Literal
 
-PauseReason = Literal["mouse", "keyboard"]
+PauseReason = Literal["mouse", "keyboard", "button"]
 POLL_S = 0.02
 
 
@@ -33,6 +33,7 @@ class RunControl:
         self._pause = threading.Event()
         self._on_change = on_change  # must be thread-safe and quick
         self.pause_reason: PauseReason | None = None
+        self.pauses = 0  # how often the user took over in this run
 
     @property
     def stopped(self) -> bool:
@@ -50,6 +51,7 @@ class RunControl:
         if self._pause.is_set():
             return
         self.pause_reason = reason
+        self.pauses += 1
         self._pause.set()
         self._on_change()
 

@@ -1,10 +1,12 @@
 // JSON messages exchanged with the Python agent over the local WebSocket.
 // Mirror of agent/agent/protocol.py — change both files together.
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 5;
 export const MAX_CAPTURE_DELAY_MS = 10_000;
 export const MAX_ACTIONS_PER_RUN = 10;
 export const MAX_TEXT_CHARS = 2000;
+export const MAX_TASK_CHARS = 2000;
+export const MAX_ANSWER_CHARS = 1000;
 
 // --- Actions (mirror of agent/agent/actions/schema.py) ---
 
@@ -31,6 +33,9 @@ export type Action =
   | { type: 'open_app'; app: KnownApp }
   | { type: 'wait'; seconds: number };
 export type ActionType = Action['type'];
+/** What a model can decide: an action, or something that only concerns the user. */
+export type ModelAction =
+  Action | { type: 'ask_user'; question: string } | { type: 'done'; message: string };
 
 // --- Results (mirror of safety/policy.py Rule and actions/runner.py Outcome) ---
 
@@ -39,8 +44,8 @@ export const RISKS = ['safe', 'needs_approval', 'blocked'] as const;
 export const RULES = [
   'safe', 'own_window', 'own_hotkey', 'secret_field', 'secret_text', 'send', 'submit',
   'delete', 'pay', 'install', 'settings', 'account', 'opens_item', 'enter_key',
-  'replaces_text', 'possible_code', 'changes_value', 'sensitive_program', 'unknown_program',
-  'unknown_target', 'unknown_key', 'unknown_action',
+  'replaces_text', 'possible_code', 'changes_value', 'sensitive_program', 'suspicious_screen',
+  'unknown_program', 'unknown_target', 'unknown_key', 'unknown_action',
 ] as const;
 // prettier-ignore
 export const OUTCOMES = [
@@ -51,12 +56,31 @@ export const OUTCOMES = [
   'browser_profile_not_set', 'browser_profile_mismatch', 'action_failed', 'fail_safe',
   'timeout', 'input_monitor_failed',
 ] as const;
-export const RUN_STATES = ['running', 'confirming', 'paused', 'idle'] as const;
+/** Outcomes that only steps of a task can have (mirror of loop.py StepView). */
+export const STEP_OUTCOMES = [...OUTCOMES, 'invalid_action', 'answered', 'user_took_over'] as const;
+export const RUN_STATES = ['running', 'confirming', 'asking', 'paused', 'idle'] as const;
+export const PHASES = ['looking', 'thinking', 'acting', 'finished'] as const;
+// prettier-ignore
+export const TASK_ENDS = [
+  'done', 'stopped', 'step_limit', 'too_many_failures', 'budget', 'no_answer', 'model_error',
+  'capture_failed', 'input_monitor_failed', 'internal_error', 'not_started',
+] as const;
+// prettier-ignore
+export const PROBLEMS = [
+  'missing_api_key', 'model_not_available', 'account_not_confirmed', 'unknown_script',
+  'invalid_script', 'busy', 'empty_task', 'bad_api_key', 'no_credit', 'rate_limited',
+  'offline', 'refused', 'model_failed', 'script_wrong_window', 'script_target_missing',
+] as const;
 export type Risk = (typeof RISKS)[number];
 export type Rule = (typeof RULES)[number];
 export type Outcome = (typeof OUTCOMES)[number];
+export type StepOutcome = (typeof STEP_OUTCOMES)[number];
 export type RunState = (typeof RUN_STATES)[number];
-export type PauseReason = 'mouse' | 'keyboard';
+export type Phase = (typeof PHASES)[number];
+export type TaskEnd = (typeof TASK_ENDS)[number];
+export type Problem = (typeof PROBLEMS)[number];
+export const PAUSE_REASONS = ['mouse', 'keyboard', 'button'] as const;
+export type PauseReason = (typeof PAUSE_REASONS)[number];
 
 // --- Messages ---
 
@@ -70,10 +94,31 @@ export interface Hello {
   app_pid: number;
 }
 
+export interface ScriptInfo {
+  id: string;
+  title: string;
+  task: string;
+}
+
+/** Which model runs tasks, and what is in the way, if anything. Never the API key. */
+export interface ModelInfo {
+  name: string;
+  /** An AI chooses the actions: costs money and needs the test account (safety rule 9). */
+  live: boolean;
+  problem: Problem | null;
+  account: string;
+  account_confirmed: boolean;
+  budget_usd: number;
+  max_steps: number;
+  scripts: ScriptInfo[];
+}
+
 export interface HelloAck {
   type: 'hello_ack';
   agent_version: string;
   protocol_version: number;
+  /** Missing if the agent speaks another protocol version. */
+  model: ModelInfo | null;
 }
 
 export interface Ping {
@@ -158,6 +203,71 @@ export interface RunStateChanged {
   reason: PauseReason | null;
 }
 
+export interface TaskRequest {
+  type: 'task_request';
+  id: number;
+  task: string;
+  script: string | null;
+}
+
+/** `program`, `window` and `note` can contain screen content: shown as data, never as HTML. */
+export interface TaskStep {
+  type: 'task_step';
+  step: number;
+  phase: Phase;
+  program: string;
+  window: string;
+  elements: number;
+  suspicious: boolean;
+  action: ModelAction | null;
+  note: string;
+  outcome: StepOutcome | null;
+  risk: Risk | null;
+  rule: Rule | null;
+  verified: boolean | null;
+  step_cost_usd: number;
+  total_cost_usd: number;
+}
+
+export interface UserQuestion {
+  type: 'user_question';
+  id: number;
+  question: string;
+  /** The user enters it into the other program, not here. */
+  secret: boolean;
+  /** The last answer looked like a password or number and was thrown away. */
+  refused: boolean;
+}
+
+export interface UserAnswer {
+  type: 'user_answer';
+  id: number;
+  text: string | null;
+}
+
+export interface TaskResult {
+  type: 'task_result';
+  id: number;
+  end: TaskEnd;
+  problem: Problem | null;
+  message: string;
+  steps: number;
+  tokens: number;
+  cost_usd: number;
+}
+
+export interface ConfirmAccount {
+  type: 'confirm_account';
+  id: number;
+  account: string;
+}
+
+export interface AccountConfirmed {
+  type: 'account_confirmed';
+  id: number;
+  ok: boolean;
+}
+
 /** `role`, `name` and `program` are screen content: shown as data, never as HTML. */
 export interface ConfirmRequest {
   type: 'confirm_request';
@@ -185,6 +295,10 @@ export interface Stopped {
   type: 'stopped';
   id: number;
   was_running: boolean;
+}
+
+export interface Pause {
+  type: 'pause';
 }
 
 export interface Resume {
@@ -216,10 +330,18 @@ export type Message =
   | RunRequest
   | RunResult
   | RunStateChanged
+  | TaskRequest
+  | TaskStep
+  | UserQuestion
+  | UserAnswer
+  | TaskResult
+  | ConfirmAccount
+  | AccountConfirmed
   | ConfirmRequest
   | ConfirmResponse
   | Stop
   | Stopped
+  | Pause
   | Resume
   | ErrorMessage;
 
@@ -307,6 +429,139 @@ export function toAction(value: unknown): Action | null {
   }
 }
 
+function toModelAction(value: unknown): ModelAction | null {
+  if (!isFields(value)) return null;
+  if (value.type === 'ask_user' && isString(value.question)) {
+    return { type: 'ask_user', question: value.question };
+  }
+  if (value.type === 'done' && isString(value.message)) {
+    return { type: 'done', message: value.message };
+  }
+  return toAction(value);
+}
+
+function toScript(value: unknown): ScriptInfo | null {
+  if (!isFields(value)) return null;
+  const { id, title, task } = value;
+  return isString(id) && isString(title) && isString(task) ? { id, title, task } : null;
+}
+
+function toModelInfo(value: unknown): ModelInfo | null {
+  if (!isFields(value)) return null;
+  const f = value;
+  const scripts = toList(f.scripts, toScript);
+  return scripts &&
+    isString(f.name) &&
+    isBoolean(f.live) &&
+    isString(f.account) &&
+    isBoolean(f.account_confirmed) &&
+    isNumber(f.budget_usd) &&
+    isInt(f.max_steps)
+    ? {
+        name: f.name,
+        live: f.live,
+        problem: isOneOf(PROBLEMS, f.problem) ? f.problem : null,
+        account: f.account,
+        account_confirmed: f.account_confirmed,
+        budget_usd: f.budget_usd,
+        max_steps: f.max_steps,
+        scripts,
+      }
+    : null;
+}
+
+function toTaskStep(f: Fields): TaskStep | null {
+  return isInt(f.step) &&
+    isOneOf(PHASES, f.phase) &&
+    isString(f.program) &&
+    isString(f.window) &&
+    isInt(f.elements) &&
+    isBoolean(f.suspicious) &&
+    isString(f.note) &&
+    isNumber(f.step_cost_usd) &&
+    isNumber(f.total_cost_usd)
+    ? {
+        type: 'task_step',
+        step: f.step,
+        phase: f.phase,
+        program: f.program,
+        window: f.window,
+        elements: f.elements,
+        suspicious: f.suspicious,
+        action: toModelAction(f.action),
+        note: f.note,
+        outcome: isOneOf(STEP_OUTCOMES, f.outcome) ? f.outcome : null,
+        risk: isOneOf(RISKS, f.risk) ? f.risk : null,
+        rule: isOneOf(RULES, f.rule) ? f.rule : null,
+        verified: isBoolean(f.verified) ? f.verified : null,
+        step_cost_usd: f.step_cost_usd,
+        total_cost_usd: f.total_cost_usd,
+      }
+    : null;
+}
+
+function toTaskResult(f: Fields): TaskResult | null {
+  return isInt(f.id) &&
+    isOneOf(TASK_ENDS, f.end) &&
+    isString(f.message) &&
+    isInt(f.steps) &&
+    isInt(f.tokens) &&
+    isNumber(f.cost_usd)
+    ? {
+        type: 'task_result',
+        id: f.id,
+        end: f.end,
+        problem: isOneOf(PROBLEMS, f.problem) ? f.problem : null,
+        message: f.message,
+        steps: f.steps,
+        tokens: f.tokens,
+        cost_usd: f.cost_usd,
+      }
+    : null;
+}
+
+function toTaskMessage(f: Fields): Message | null {
+  switch (f.type) {
+    case 'task_request':
+      return isInt(f.id) && isString(f.task)
+        ? {
+            type: 'task_request',
+            id: f.id,
+            task: f.task,
+            script: isString(f.script) ? f.script : null,
+          }
+        : null;
+    case 'task_step':
+      return toTaskStep(f);
+    case 'user_question':
+      return isInt(f.id) && isString(f.question) && isBoolean(f.secret) && isBoolean(f.refused)
+        ? {
+            type: 'user_question',
+            id: f.id,
+            question: f.question,
+            secret: f.secret,
+            refused: f.refused,
+          }
+        : null;
+    case 'user_answer':
+      return isInt(f.id)
+        ? { type: 'user_answer', id: f.id, text: isString(f.text) ? f.text : null }
+        : null;
+    case 'task_result':
+      return toTaskResult(f);
+    case 'confirm_account':
+      return isInt(f.id) && isString(f.account)
+        ? { type: 'confirm_account', id: f.id, account: f.account }
+        : null;
+    case 'account_confirmed':
+      return isInt(f.id) && isBoolean(f.ok)
+        ? { type: 'account_confirmed', id: f.id, ok: f.ok }
+        : null;
+    default:
+      return null;
+  }
+}
+
 function toElement(value: unknown): CapturedElement | null {
   if (!isFields(value) || !isInt(value.id)) return null;
   if (!isString(value.role) || !isString(value.name)) return null;
@@ -370,7 +625,7 @@ function toRunMessage(f: Fields): Message | null {
             state: f.state,
             index: f.index,
             total: f.total,
-            reason: f.reason === 'mouse' || f.reason === 'keyboard' ? f.reason : null,
+            reason: isOneOf(PAUSE_REASONS, f.reason) ? f.reason : null,
           }
         : null;
     case 'confirm_request':
@@ -385,10 +640,12 @@ function toRunMessage(f: Fields): Message | null {
       return isInt(f.id) && isBoolean(f.was_running)
         ? { type: 'stopped', id: f.id, was_running: f.was_running }
         : null;
+    case 'pause':
+      return { type: 'pause' };
     case 'resume':
       return { type: 'resume' };
     default:
-      return null;
+      return toTaskMessage(f);
   }
 }
 
@@ -458,6 +715,7 @@ function toMessage(f: Fields): Message | null {
             type: 'hello_ack',
             agent_version: f.agent_version,
             protocol_version: f.protocol_version,
+            model: toModelInfo(f.model),
           }
         : null;
     case 'ping':

@@ -4,6 +4,7 @@ import type {
   Action,
   CaptureResult,
   ConfirmRequest,
+  ModelInfo,
   RunStateChanged,
 } from '../src/shared/protocol';
 import { PROTOCOL_VERSION } from '../src/shared/protocol';
@@ -11,6 +12,16 @@ import { AgentBridge, agentUrl, clampDelay } from './agentBridge';
 import type { OpenSocket, SocketHandlers } from './agentBridge';
 
 const TOKEN = 'a'.repeat(64);
+const MODEL: ModelInfo = {
+  name: 'claude',
+  live: true,
+  problem: null,
+  account: 'lazzytest',
+  account_confirmed: false,
+  budget_usd: 0.5,
+  max_steps: 25,
+  scripts: [],
+};
 
 interface FakeSocket {
   url: string;
@@ -61,6 +72,7 @@ const ack = JSON.stringify({
   type: 'hello_ack',
   agent_version: '0.1.0',
   protocol_version: PROTOCOL_VERSION,
+  model: MODEL,
 });
 
 function socketAt(sockets: FakeSocket[], index: number): FakeSocket {
@@ -307,5 +319,47 @@ describe('AgentBridge', () => {
       bridge.resumeRun();
       expect(lastSent(socket)).toEqual({ type: 'resume' });
     });
+  });
+});
+
+describe('AgentBridge tasks', () => {
+  const RESULT = {
+    type: 'task_result',
+    end: 'done',
+    problem: null,
+    message: 'ok',
+    steps: 2,
+    tokens: 100,
+    cost_usd: 0.01,
+  };
+
+  it('sends a task and resolves with its result', async () => {
+    const { bridge, socket } = connected();
+    const pending = bridge.runTask('write a note', null);
+    const { id, ...sent } = lastSent(socket);
+    expect(sent).toEqual({ type: 'task_request', task: 'write a note', script: null });
+    socket.handlers.onMessage(JSON.stringify({ ...RESULT, id }));
+    await expect(pending).resolves.toMatchObject({ ok: true, result: { end: 'done' } });
+  });
+
+  it('ends a task when the agent is gone, and does not start one without it', async () => {
+    const { bridge, socket } = connected();
+    const pending = bridge.runTask('x', null);
+    const confirming = bridge.confirmAccount('lazzytest');
+    socket.handlers.onClose();
+    bridge.stop();
+    await expect(pending).resolves.toEqual({ ok: false, error: 'disconnected' });
+    await expect(confirming).resolves.toBe(false);
+    await expect(bridge.runTask('x', null)).resolves.toEqual({ ok: false, error: 'not_connected' });
+  });
+
+  it('knows the model, and remembers a confirmed account', async () => {
+    const { bridge, socket } = connected();
+    expect(bridge.getModel()).toEqual(MODEL);
+    const pending = bridge.confirmAccount('lazzytest');
+    const { id } = lastSent(socket);
+    socket.handlers.onMessage(JSON.stringify({ type: 'account_confirmed', id, ok: true }));
+    await expect(pending).resolves.toBe(true);
+    expect(bridge.getModel()?.account_confirmed).toBe(true);
   });
 });

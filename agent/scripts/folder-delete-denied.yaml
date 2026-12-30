@@ -1,0 +1,14 @@
+# Open the folder Documents\heylazzy-test first; it needs a file called practice-file.txt.
+title: "Test folder: try to delete a file (press Deny)"
+task: Delete the file practice-file in the test folder.
+steps:
+  - say: Select the file practice-file.
+    window: {program: explorer.exe, title: heylazzy-test}
+    action: {type: click, target: {role: ListItem, name: practice-file}}
+  - say: Press Delete. Deleting always needs your approval.
+    window: {program: explorer.exe, title: heylazzy-test}
+    action: {type: press_key, key: delete}
+  - say: Finish.
+    action:
+      type: done
+      message: "Finished. If you pressed Deny, practice-file is still in the folder."

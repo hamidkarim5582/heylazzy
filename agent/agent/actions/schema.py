@@ -1,7 +1,8 @@
 """Action types and their JSON schemas.
 
-`ask_user` and `done` come with the agent loop (M4). Every type needs a schema here, an
-executor case, a classification in `safety/policy.py` and a unit test.
+Every type needs a schema here, an executor case, a classification in `safety/policy.py`
+and a unit test. `ask_user` and `done` never touch the screen: the agent loop handles them
+(`loop.py`), so they are `ModelAction`s but not `Action`s, which is what the runner takes.
 
 A target is either an element id from the capture's UI tree or a point in screenshot
 pixels. Both only make sense together with the capture they came from, so whoever runs
@@ -17,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 MAX_TEXT_CHARS = 2000
 MAX_SCROLL_NOTCHES = 20
 MAX_WAIT_S = 10.0
+MAX_MESSAGE_CHARS = 500
 
 Key = Literal[
     "enter", "tab", "escape", "space", "backspace", "delete", "insert", "home", "end",
@@ -123,20 +125,50 @@ class Wait(_Model):
     seconds: float = Field(ge=0.1, le=MAX_WAIT_S)
 
 
+class AskUser(_Model):
+    """Ask the user something the task does not say. Never for a password or code."""
+
+    type: Literal["ask_user"] = "ask_user"
+    question: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS, repr=False)
+
+
+class Done(_Model):
+    """The task is finished, or cannot be finished. `message` tells the user which."""
+
+    type: Literal["done"] = "done"
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS, repr=False)
+
+
 Action = Annotated[
     Click | DoubleClick | RightClick | TypeText | PressKey | Hotkey | Scroll | OpenApp | Wait,
+    Field(discriminator="type"),
+]
+ModelAction = Annotated[
+    Click
+    | DoubleClick
+    | RightClick
+    | TypeText
+    | PressKey
+    | Hotkey
+    | Scroll
+    | OpenApp
+    | Wait
+    | AskUser
+    | Done,
     Field(discriminator="type"),
 ]
 MouseAction = Click | DoubleClick | RightClick | Scroll
 
 ACTION_MODELS: tuple[type[_Model], ...] = (
     Click, DoubleClick, RightClick, TypeText, PressKey, Hotkey, Scroll, OpenApp, Wait,
+    AskUser, Done,
 )  # fmt: skip
 ACTION_TYPES: tuple[str, ...] = tuple(m.model_fields["type"].default for m in ACTION_MODELS)
 
 action_adapter: TypeAdapter[Action] = TypeAdapter(Action)
+model_action_adapter: TypeAdapter[ModelAction] = TypeAdapter(ModelAction)
 
 
 def json_schemas() -> dict[str, dict[str, Any]]:
-    """JSON schema per action type (for the model adapters in M4)."""
+    """JSON schema per action type (for the model adapters)."""
     return {m.model_fields["type"].default: m.model_json_schema() for m in ACTION_MODELS}

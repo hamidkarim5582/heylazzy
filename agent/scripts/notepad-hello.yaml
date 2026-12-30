@@ -1,0 +1,20 @@
+# Needs nothing open. Writes in a new Notepad window; nothing is saved.
+title: "Notepad: type a note, then replace it (asks you)"
+task: Open Notepad, write a short greeting, then replace it with another text.
+steps:
+  - say: Open Notepad.
+    action: {type: open_app, app: notepad}
+  - say: Type a greeting into the empty note.
+    window: {program: notepad.exe, title: Untitled}
+    action: {type: type_text, text: "Salam from HeyLazzy! سلام", target: {role: [Document, Edit]}}
+  - say: Replace the whole text. This removes what is there, so it needs your approval.
+    window: {program: notepad.exe, title: Untitled}
+    action:
+      type: type_text
+      text: "This text replaced the greeting."
+      target: {role: [Document, Edit]}
+      replace: true
+  - say: Finish.
+    action:
+      type: done
+      message: "Finished. If you pressed Deny, the greeting is still there."

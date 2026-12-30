@@ -5,6 +5,7 @@ import base64
 import json
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import TypeVar
 
 import pytest
@@ -18,16 +19,22 @@ import agent.main as agent_main
 from agent.actions.executor import Executor
 from agent.actions.runner import ActionRunner
 from agent.actions.schema import Action, PressKey, Wait
-from agent.config import BIND_HOST
-from agent.main import AgentServer, start_server
+from agent.config import BIND_HOST, ModelName, Settings
+from agent.live_account import LiveAccountGate
+from agent.logging.step_log import StepLog
+from agent.loop import AgentLoop, Limits
+from agent.main import SCRIPTS_FOLDER, AgentServer, start_server
 from agent.perception.capture import Capture
 from agent.perception.geometry import Monitor
 from agent.perception.screenshot import encode_screenshot
 from agent.perception.ui_tree import TreeResult
+from agent.platform_windows import ENVIRONMENT, SCRIPT_RULES
 from agent.protocol import (
     PROTOCOL_VERSION,
+    AccountConfirmed,
     CaptureRequest,
     CaptureResult,
+    ConfirmAccount,
     ConfirmRequest,
     ConfirmResponse,
     ErrorMessage,
@@ -40,9 +47,13 @@ from agent.protocol import (
     RunStateChanged,
     Stop,
     StoppedMessage,
+    TaskRequest,
+    TaskResult,
+    TaskStep,
     dump_message,
     parse_message,
 )
+from agent.tasks import TaskService
 
 TOKEN = "test-token-" + "0123456789abcdef" * 2
 
@@ -62,13 +73,24 @@ class FakePerception:
                           status="complete")  # fmt: skip
         return Capture(shot, tree, screenshot_ms=12.34, tree_ms=56.78, tree_tokens_estimate=9)
 
+    def end_task(self) -> None:
+        return None
 
-def make_server(perception: FakePerception) -> AgentServer:
+
+def make_server(
+    perception: FakePerception, folder: Path, model: ModelName = "scripted"
+) -> AgentServer:
     screen = desktop()
     device = FakeDevice(screen)
     executor = Executor(screen, device, FakeLauncher(), character_delay_s=0, settle_s=0)
     runner = ActionRunner(executor, hooks=FakeHooks(), quiet_s=0)
-    server = AgentServer(TOKEN, perception, runner, executor)
+    loop = AgentLoop(
+        runner, perception, ENVIRONMENT, Limits(settle_s=0), lambda: StepLog(folder, debug=False)
+    )
+    settings = Settings(port=1, agent_model=model, debug_logging=False)
+    gate = LiveAccountGate(folder, "lazzytest")
+    tasks = TaskService(settings, loop, gate, SCRIPTS_FOLDER, SCRIPT_RULES)
+    server = AgentServer(TOKEN, perception, runner, executor, tasks, budget_usd=0.5)
     server.test_device = device  # type: ignore[attr-defined]
     return server
 
@@ -79,8 +101,8 @@ def perception() -> FakePerception:
 
 
 @pytest.fixture
-async def server(perception: FakePerception) -> AsyncIterator[Server]:
-    srv = await start_server(port=0, agent_server=make_server(perception))
+async def server(perception: FakePerception, tmp_path: Path) -> AsyncIterator[Server]:
+    srv = await start_server(port=0, agent_server=make_server(perception, tmp_path))
     yield srv
     srv.close()
     await srv.wait_closed()
@@ -213,8 +235,8 @@ async def test_capture_returns_screenshot_tree_and_timings(server: Server) -> No
     assert (reply.screenshot_ms, reply.tree_ms) == (12.3, 56.8)
 
 
-async def test_capture_failure_is_reported_with_request_id(server: Server) -> None:
-    failing = make_server(FakePerception(fail=True))
+async def test_capture_failure_is_reported_with_request_id(tmp_path: Path) -> None:
+    failing = make_server(FakePerception(fail=True), tmp_path)
     srv = await start_server(port=0, agent_server=failing)
     try:
         async with connect(_url(srv)) as ws:
@@ -245,21 +267,26 @@ M = TypeVar("M")
 class ActionServer:
     """A server whose captures show the fake Notepad."""
 
-    def __init__(self) -> None:
-        self.agent = make_server(self)  # type: ignore[arg-type]
+    def __init__(self, folder: Path) -> None:
+        self.agent = make_server(self, folder)  # type: ignore[arg-type]
         self.device: FakeDevice = self.agent.test_device  # type: ignore[attr-defined]
 
     async def capture(self) -> Capture:
         elements = self.device.screen.snapshot(NOTEPAD).elements
         image = Image.new("RGB", (GEOMETRY.monitor.width, GEOMETRY.monitor.height))
         shot = encode_screenshot(image, GEOMETRY.monitor, GEOMETRY.image_width)
-        tree = TreeResult("# tree", len(elements), "complete", elements=elements, window=NOTEPAD)
+        text = "\n".join(["# tree"] + [f"[{e.id}] {e.role}" for e in elements])
+        tree = TreeResult(text, len(elements), "complete", elements=elements, window=NOTEPAD,
+                          program="notepad.exe")  # fmt: skip
         return Capture(shot, tree, screenshot_ms=1, tree_ms=1, tree_tokens_estimate=1)
+
+    def end_task(self) -> None:
+        return None
 
 
 @pytest.fixture
-async def actions() -> AsyncIterator[tuple[ActionServer, Server]]:
-    fake = ActionServer()
+async def actions(tmp_path: Path) -> AsyncIterator[tuple[ActionServer, Server]]:
+    fake = ActionServer(tmp_path)
     srv = await start_server(port=0, agent_server=fake.agent)
     yield fake, srv
     srv.close()
@@ -394,3 +421,70 @@ async def test_a_second_run_or_capture_is_refused_while_one_is_active(
         for message in (RunRequest(id=5, actions=(F2,)), CaptureRequest(id=5)):
             await ws.send(dump_message(message))
             assert await _next(ws, ErrorMessage) == ErrorMessage(code="busy", id=5)
+
+
+# --- tasks over the connection ---
+
+
+async def test_a_scripted_task_from_request_to_result(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    async with connect(_url(actions[1]), max_size=None) as ws:
+        await ws.send(_hello())
+        ack = await _next(ws, HelloAck)
+        assert (ack.model.name, ack.model.live, ack.model.problem) == ("scripted", False, None)
+        assert "notepad-hello" in [script.id for script in ack.model.scripts]
+        await ws.send(dump_message(TaskRequest(id=4, script="notepad-hello")))
+        question = await _next_of(ws, ConfirmRequest)
+        await ws.send(dump_message(TaskRequest(id=5, script="notepad-hello")))
+        refused = await _next_of(ws, TaskResult)
+        assert (refused.id, refused.end, refused.problem) == (5, "not_started", "busy")
+        await ws.send(dump_message(ConfirmResponse(id=question.id, allow=False)))
+        step = await _next_of(ws, TaskStep)
+        assert (step.phase, step.outcome) == ("finished", "denied")
+        result = await _next_of(ws, TaskResult)
+    assert (result.id, result.end, result.steps) == (4, "done", 4)
+    assert result.tokens > 0 and result.cost_usd > 0
+
+
+async def test_stop_right_behind_a_task_is_not_lost(
+    actions: tuple[ActionServer, Server],
+) -> None:
+    async with connect(_url(actions[1]), max_size=None) as ws:
+        await _authed(ws)
+        await ws.send(dump_message(TaskRequest(id=4, script="notepad-hello")))
+        await ws.send(dump_message(Stop(id=7)))
+        assert (await _next_of(ws, TaskResult)).end == "stopped"
+    assert actions[0].device.events == []
+
+
+async def test_disconnect_ends_a_task(actions: tuple[ActionServer, Server]) -> None:
+    fake, srv = actions
+    async with connect(_url(srv), max_size=None) as ws:
+        await _authed(ws)
+        await ws.send(dump_message(TaskRequest(id=4, script="notepad-hello")))
+        await _next_of(ws, ConfirmRequest)
+        typed = fake.device.typed
+    async with asyncio.timeout(3):
+        while fake.agent._runner.active:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert fake.device.typed == typed
+
+
+async def test_without_a_key_the_app_is_told_and_nothing_starts(tmp_path: Path) -> None:
+    agent = make_server(FakePerception(), tmp_path, "claude")
+    srv = await start_server(port=0, agent_server=agent)
+    try:
+        async with connect(_url(srv)) as ws:
+            await ws.send(_hello())
+            model = (await _next(ws, HelloAck)).model
+            assert (model.live, model.problem) == (True, "missing_api_key")
+            await ws.send(dump_message(TaskRequest(id=1, task="write a note")))
+            result = await _next(ws, TaskResult)
+            assert (result.end, result.problem) == ("not_started", "missing_api_key")
+            for account, ok in (("someone", False), ("lazzytest", True)):
+                await ws.send(dump_message(ConfirmAccount(id=2, account=account)))
+                assert (await _next(ws, AccountConfirmed)).ok is ok
+    finally:
+        srv.close()
+        await srv.wait_closed()

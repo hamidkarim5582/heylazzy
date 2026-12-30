@@ -28,14 +28,17 @@ Electron app (TypeScript + React)          Python agent (local process)
 - `electron/agentBridge.ts` — WebSocket client to `ws://127.0.0.1:<AGENT_PORT>`. Sends
   `hello` with the token, waits for `hello_ack`, reconnects with backoff (0.5 s doubling to
   5 s), and matches requests (`capture_request`) to replies by `id`, with a timeout.
-- `electron/runControls.ts` — run, stop, pause and confirmation state. If the agent does not
+- `electron/runControls.ts` — task, run, stop, pause, confirmation and question state. If the agent does not
   confirm a stop within 400 ms, its process is ended and restarted.
-- `electron/overlayWindow.ts` — the always-on-top box (state, Stop, Resume, Allow / Deny). It
+- `electron/settings.ts` — the saved settings (model, cost limit, animations). They reach the
+  agent as environment variables when it starts; never the API key.
+- `electron/overlayWindow.ts` — the floating bar (state, Pause, Stop) and Allow / Deny; sizes and
+  shape in `overlayLayout.ts`. Solid on Windows 10, acrylic on Windows 11 22H2 or newer. It
   never takes keyboard focus and is left out of screen captures. Chromium discards clicks on
   such a window, so `electron/overlayClicks.ts` passes left clicks on to the page.
 - `electron/preload.ts` — exposes a small typed API (`window.heylazzy`) to the renderer:
   status, status events, `captureScreen(delayMs)`. The token never reaches the renderer.
-- `src/` — React UI. It never talks to the agent directly; everything goes through IPC to
+- `src/` — React UI: Home, History, Settings and, in development, Developer. It never talks to the agent directly; everything goes through IPC to
   the main process.
 
 **Agent** (`agent/`, Python 3.11+, asyncio)
@@ -44,9 +47,10 @@ Electron app (TypeScript + React)          Python agent (local process)
   WebSocket server bound to 127.0.0.1 only (a constant, not a setting), authenticates each
   connection, and serves capture requests.
 - `perception/` — see below.
-- `loop.py` — perceive -> decide -> safety check -> act -> verify, one action at a time (M4).
+- `loop.py`, `models/`, `screen_text.py`, `tasks.py` — see
+  [Model and agent loop](#model-and-agent-loop-m4).
 - `actions/`, `safety/` — see [Actions and safety](#actions-and-safety-m3).
-- `models/`, `voice/`, `logging/` — see `CLAUDE.md`.
+- `voice/` — M5.
 
 ## Perception (M2)
 
@@ -125,7 +129,7 @@ capture_result: PNG (base64) + geometry + tree text + timings + token estimate
   screenshot (always sent). When HeyLazzy starts the browser itself (`open_app`, M3) it adds
   `--force-renderer-accessibility` (`browser.launch_arguments`); that flag only takes
   effect when it starts a new browser process.
-- **Tokens.** Offline estimate (chars / 4 + 10%); exact counts come from API responses in M4.
+- **Tokens.** Offline estimate (chars / 4 + 10%); exact counts come from API responses.
 - **Privacy.** Screenshots and tree text are only in memory and only sent to the
   authenticated desktop app. `measure.py` prints numbers only. Scripts, diagnostics and
   tests never list or read other windows' titles or tabs (CLAUDE.md rule 10).
@@ -276,7 +280,7 @@ toolbars / other UI):
   are no longer asked for children, which also means fewer duplicates are left to filter.
 - Browser screenshots stay around 190–270 ms (the known cost of page accessibility).
 - A full capture uses about 1,600–2,500 estimated tokens of tree text; exact counts come
-  from the API in M4.
+  from the API.
 
 ## Actions and safety (M3)
 
@@ -321,9 +325,119 @@ ActionRunner, per action:
   `BROWSER_PROFILE_DIRECTORY` names a profile whose display name is "HeyLazzy Test", with
   `--force-renderer-accessibility`.
 
-Moved to M4: `safety/injection.py`. It must be finished before the model's first live run.
+## Model and agent loop (M4)
 
-## Protocol (v3)
+```
+task_request
+   |
+   v
+AgentLoop, per step (max 25):
+   look:    capture --> screen_text.safe_screen(): suspicious text withheld
+   budget:  spent + the most the next call can cost > TASK_BUDGET_USD?  --> end
+   think:   ModelSession.next(observation) --> one action, its reason and its cost
+   act:     ActionRunner.act(): policy --> confirm --> act --> verify (M3)
+   ends on: done, stop, 25 steps, 3 failed steps in a row, budget, no answer, error
+finally:    PageAccessibility.end_task()
+```
+
+- **One runner session per task.** Stop, pause and the input hooks also cover looking and
+  thinking. Stop cancels a running model call. If the user takes over while the model
+  thinks, its decision is dropped, because the screen may have changed, and it looks again
+  after Resume.
+- **Failed steps.** Deny, Blocked, an unusable action and a repeated action that changes
+  nothing count as failures. A success or an answer from the user resets the count.
+- **`AgentModel`** (`models/base.py`): `start(task, environment)` gives a session, `next()` one
+  action. The session keeps the provider's conversation, because Claude Sonnet 5.5 requires
+  earlier messages to come back unchanged. The loop cannot edit the history or the task.
+- **Claude** (`models/claude.py`): `claude-sonnet-5-5` with `computer_toolset_20260801` and no
+  beta header (docs checked 2026-12-30). `open_app`, `ask_user` and `done` are our own tools.
+  Members without an action of ours are disabled. Whatever the model sends is converted to our
+  action types or refused with an explanation. Caching: one breakpoint after the tools and
+  system prompt, one automatic at the end of the conversation. Refusals end the task; there is
+  no fallback to another model.
+- **Scripted** (`models/scripted.py`): replays `agent/scripts/*.yaml` without an AI. Only the
+  decisions come from the file; policy, approvals, stop and log are the real ones. Scripts can
+  only open Notepad and only act in windows named in `platform_windows.SCRIPT_RULES`, which is
+  checked against the live window at every step.
+- **On-screen instructions** (`safety/injection.py`): names, values, page text, file names and
+  window titles are checked in English, Urdu and Roman Urdu. A flagged line keeps its id and
+  box, but its words are withheld. From then on every action that is otherwise safe needs
+  approval for the rest of the task (`Rule.SUSPICIOUS_SCREEN`). Limits: it cannot read text
+  inside images, so the model can still see such text in the screenshot, and it also flags
+  articles *about* such attacks. The policy, not this check, is the real barrier.
+- **Questions.** An answer that looks like a password, card number or code is thrown away and
+  asked again. If the question itself is about a secret, nothing that is typed is passed on.
+- **Cost.** Before each call the most it can cost is worked out: nothing cached, longest
+  answer. So a task can end a few cents below its budget. A call that is stopped or times out
+  may still be billed by Anthropic and is not in our total; the spend limit in the Claude
+  Console is the last line of defence.
+- **Step log.** `%LOCALAPPDATA%\HeyLazzy\logs`, one JSON line per step: codes, times, tokens,
+  cost. Task text, screen text and screenshots only with `DEBUG_LOGGING=true`.
+- **API key.** Read from `.env` only and never put into the process environment, because
+  programs started by `open_app` would inherit it. The app only learns whether it is missing.
+- **Test account.** Before the first task with an AI, the app shows the Windows account's name
+  and the user confirms that it is the test account. Remembered per Windows account.
+
+### How Windows-specific are the policy and the action schema?
+
+`models/` and the system prompt contain nothing about Windows; the description of the computer
+comes in through `Environment` (`platform_windows.py`), and a test checks this. The other two:
+
+| Part | Portable | Windows-specific |
+|---|---|---|
+| `actions/schema.py` | Nearly all: targets, clicks, text, keys, scroll, wait, `ask_user`, `done` | The app names in `open_app`; the `win` modifier |
+| `safety/policy.py` | Word lists, secret checks, the decision steps, all rule names | Program lists (`notepad.exe`...), the installer pattern, UI Automation role names (`Edit`, `ListItem`...), names of safe buttons, the Notepad exception for Enter, safe and own hotkeys, the import of `is_browser` |
+
+The policy's logic is general; its Windows parts are mostly lists. Proposal, **not done**, to be
+decided when the browser extension starts:
+
+1. Move the lists into a `PolicyProfile` (supported and sensitive programs, role groups, safe
+   names, hotkeys). `classify(action, context, profile)` then gets a Windows or a browser one.
+2. Translate native roles into a few neutral ones (`text_field`, `item`, `button`, `link`,
+   `value_control`, `tab`) where the element facts are read, not in the policy.
+3. Replace the Notepad exception with a fact, `enter_adds_line`, set by the platform.
+4. Let the platform supply the app names for `open_app`, as `Environment` already does for the
+   model. The extension would leave `open_app` out.
+
+The existing policy tests must pass unchanged with the Windows profile.
+
+## Cost reduction (M6)
+
+Options only; nothing here is built. A task costs about $0.20 per 10 steps by estimate, about
+double the original goal. Most of it is new input on every step (a screenshot of about 1,230
+tokens plus 1,600-2,500 tokens of element list) and output. Measure real tasks in M6 first.
+
+The constraint: Claude Sonnet 5.5 checks that everything before its thinking blocks comes back
+unchanged. Removing, shrinking or rewriting old messages ourselves breaks that.
+
+**Official Anthropic features** (docs checked 2026-12-30; all beta)
+
+| Option | Status | Notes |
+|---|---|---|
+| Clear old tool results on the server: `clear_tool_uses_20250919`, beta `context-management-2025-06-27` | Officially supported; never invalidates thinking blocks | The best fit: our screenshots and lists are inside tool results, except the first. Clearing breaks the cached prefix, so clear rarely and a lot at once (`clear_at_least`). To check: does it work with computer-toolset results? |
+| Compaction on demand, beta `compact-2026-09-04` | Officially supported, and what the computer-use docs recommend | The summary costs money and needs `max_tokens` of at least 16,000. Cannot be combined with context editing in one request. To check: availability for Sonnet 5.5. |
+| Compaction at a threshold, beta `compact-2026-01-12` | Officially supported | Starts at 150,000 tokens by default. Our tasks rarely get that far. |
+| Message threads, beta `message-threads-2026-08-12` | Officially supported | Smaller uploads and faster, but the **same price**. |
+
+**Our own choices.** These are not special features, but ordinary requests that never change
+earlier messages, so they are allowed.
+
+| Option | Notes |
+|---|---|
+| Smaller screenshots from the start (`SCREENSHOT_MAX_SIDE`) | Half the pixels, about half the image tokens. Measure click accuracy first. |
+| Only the element list when it is enough | The API needs an image only in answer to `screenshot` and `zoom`. Send one on the first step, after a failure, or when the list is partial. Our code decides. |
+| A shorter element list, or only what changed | Affects new messages only. Risk: the model misses an element. |
+| A fresh session mid-task with a short summary | A new conversation, so there is nothing to keep unchanged; the old history is no longer paid for. The summary must contain the user's task word for word and nothing taken from suspicious screen text. |
+| Lower effort, shorter reasons | Fewer output tokens, the dearest kind. Measure the success rate. |
+
+**Not supported:** deleting, resizing or replacing old screenshots in the history ourselves.
+The API can be told to accept it (`prefix_mismatch_behavior: "drop_block"`), but the model then
+loses its earlier reasoning and the cache is lost.
+
+Suggested order: measure, then lists without screenshots, then server-side clearing, then
+smaller screenshots.
+
+## Protocol (v5)
 
 JSON text frames, one message per frame, each with a `type` field. Defined in
 `agent/agent/protocol.py` and mirrored in `apps/desktop/src/shared/protocol.ts`. Incoming
@@ -332,15 +446,20 @@ frames to the agent are limited to 256 KiB.
 | Type | Direction | Fields |
 |---|---|---|
 | `hello` | app -> agent | `client`, `protocol_version`, `token`, `app_pid` |
-| `hello_ack` | agent -> app | `agent_version`, `protocol_version` |
+| `hello_ack` | agent -> app | `agent_version`, `protocol_version`, `model` (`name`, `live`, `problem`, `account`, `account_confirmed`, `budget_usd`, `max_steps`, `scripts`) |
+| `task_request` | app -> agent | `id`, `task`, `script` (scripted model only) |
+| `task_step` | agent -> app | `step`, `phase`, `program`, `window`, `elements`, `suspicious`, `action`, `note`, `outcome`, `risk`, `rule`, `verified`, `step_cost_usd`, `total_cost_usd` |
+| `user_question` / `user_answer` | agent -> app / app -> agent | `id`, `question`, `secret`, `refused` / `id`, `text` (null ends the task) |
+| `task_result` | agent -> app | `id`, `end`, `problem`, `message`, `steps`, `tokens`, `cost_usd` |
+| `confirm_account` / `account_confirmed` | app -> agent / agent -> app | `id`, `account` / `id`, `ok` |
 | `ping` / `pong` | either | `id` |
 | `capture_request` | app -> agent | `id`, `delay_ms` (0–10000) |
 | `capture_result` | agent -> app | `id`, `capture_id`, `elements`, `screenshot_png_base64`, `geometry`, `tree_text`, `tree_status`, `element_count`, `tree_tokens_estimate`, `screenshot_ms`, `tree_ms` |
 | `run_request` | app -> agent | `id`, `capture_id` (or null), `actions` (1–10) |
-| `run_state` | agent -> app | `state` (`running`, `confirming`, `paused`, `idle`), `index`, `total`, `reason` |
+| `run_state` | agent -> app | `state` (`running`, `confirming`, `asking`, `paused`, `idle`), `index`, `total`, `reason` |
 | `confirm_request` | agent -> app | `id`, `action`, `rule`, `role`, `name`, `program`, `timeout_s` |
 | `confirm_response` | app -> agent | `id`, `allow` |
-| `resume` | app -> agent | — |
+| `pause` / `resume` | app -> agent | — (`pause` is ignored while a question is open) |
 | `stop` / `stopped` | app -> agent / agent -> app | `id` / `id`, `was_running` |
 | `run_result` | agent -> app | `id`, `reports` (`action_type`, `outcome`, `risk`, `rule`, `verified`, `ms`) |
 | `error` | agent -> app | `code` (`invalid_message`, `protocol_mismatch`, `unauthorized`, `capture_failed`, `busy`, `internal_error`), `detail`, `id` (request it answers, or null) |
@@ -350,8 +469,8 @@ Handshake:
 ```
 app                                  agent
  |-- connect ws://127.0.0.1 ----------->|
- |-- hello {v3, token} ---------------->|   must be the first message (5 s limit)
- |<---------------------- hello_ack {v3}|   app shows "Agent connected"
+ |-- hello {v5, token} ---------------->|   must be the first message (5 s limit)
+ |<---------------------- hello_ack {v5}|   app shows "Ready"
  |-- capture_request {id} ------------->|
  |<--------------- capture_result {id} -|
 ```
@@ -363,10 +482,8 @@ stays open.
 
 ## Planned (later milestones)
 
-- **M4 — before the first live run:** `safety/injection.py` finished, and a separate Windows
-  account or VM set up.
-- **M4 — model layer.** All model calls go through `AgentModel` (`models/base.py`); provider
-  SDKs are imported only inside `models/`. `AGENT_MODEL=claude|gemini|own`.
+- **M5 — voice**, **M6 — evals** and [cost reduction](#cost-reduction-m6).
+- **Gemini and own-model adapters**, behind the same `AgentModel` interface.
 - **Phase 2 — cloud proxy** (`apps/server`, FastAPI) holds API keys, login and usage limits.
   Until then keys come from a local `.env` (development only).
 
@@ -376,4 +493,5 @@ stays open.
   HTTPS only to the model and STT APIs.
 - Renderer: no Node.js access; only the preload API.
 - Secrets: `.env` only (git-ignored); a pre-commit hook blocks `.env` files and key-like strings.
-- Data: screenshots and audio live in memory for the current task only.
+- Data: screenshots and audio live in memory for the current task only; screenshots go to disk
+  only with `DEBUG_LOGGING=true`. With the Claude model they are sent to Anthropic.

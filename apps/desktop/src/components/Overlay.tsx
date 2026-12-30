@@ -4,23 +4,16 @@
 import { useEffect, useState } from 'react';
 import type { HeyLazzyApi, OverlayView } from '../shared/ipc';
 import type { ConfirmRequest } from '../shared/protocol';
-import { describeConfirmation, strings } from '../shared/strings';
+import { describeConfirmation, describeDecision, formatCost, strings } from '../shared/strings';
+import { StopButton } from './StopButton';
 
 export const ALLOW_DELAY_MS = 600;
 const TICK_MS = 200;
 
 type OverlayApi = Pick<
   HeyLazzyApi,
-  'getOverlay' | 'onOverlay' | 'answerConfirm' | 'stopRun' | 'resumeRun'
+  'getOverlay' | 'onOverlay' | 'answerConfirm' | 'stopRun' | 'pauseRun' | 'resumeRun'
 >;
-
-function StopButton({ api }: { api: OverlayApi }) {
-  return (
-    <button type="button" className="overlay-stop" onClick={() => void api.stopRun()}>
-      {strings.overlay.stop} <small>{strings.overlay.stopHint}</small>
-    </button>
-  );
-}
 
 function ConfirmDialog({ api, request }: { api: OverlayApi; request: ConfirmRequest }) {
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -45,25 +38,19 @@ function ConfirmDialog({ api, request }: { api: OverlayApi; request: ConfirmRequ
   const description = describeConfirmation(request);
 
   return (
-    <section className="overlay overlay-confirm" role="alertdialog" aria-labelledby="confirm-title">
-      <h1 id="confirm-title">{strings.overlay.confirmTitle}</h1>
-      <p className="overlay-line" dir="auto" title={description}>
+    <section className="float dialog" role="alertdialog" aria-labelledby="confirm-title">
+      <div className="panel-head">
+        <h1 id="confirm-title">{strings.overlay.confirmTitle}</h1>
+        <StopButton api={api} />
+      </div>
+      <p className="dialog-action one-line" dir="auto" title={description}>
         {description}
       </p>
-      <p className="overlay-reason">{strings.rules[request.rule]}</p>
-      <div className="overlay-buttons">
+      <p>{strings.rules[request.rule]}</p>
+      <div className="dialog-buttons">
         <button
           type="button"
-          disabled={closed || elapsedMs < ALLOW_DELAY_MS}
-          onClick={() => {
-            answer(true);
-          }}
-        >
-          {strings.overlay.allow}
-        </button>
-        <button
-          type="button"
-          className="overlay-deny"
+          className="btn deny"
           disabled={closed}
           onClick={() => {
             answer(false);
@@ -71,8 +58,81 @@ function ConfirmDialog({ api, request }: { api: OverlayApi; request: ConfirmRequ
         >
           {strings.overlay.deny} ({secondsLeft})
         </button>
-        <StopButton api={api} />
+        <button
+          type="button"
+          className="btn main"
+          disabled={closed || elapsedMs < ALLOW_DELAY_MS}
+          onClick={() => {
+            answer(true);
+          }}
+        >
+          {strings.overlay.allow}
+        </button>
       </div>
+    </section>
+  );
+}
+
+type RunView = Exclude<NonNullable<OverlayView>, { kind: 'confirming' }>;
+
+/** What the bar says below the status: the note first, then the real action. */
+function barLines(view: RunView): string[] {
+  const { kind, reason, step } = view;
+  if (kind === 'asking') return [strings.overlay.askingHint];
+  const now = step ? strings.task.phases[step.phase] : '';
+  const lines = step ? [step.note || now, step.action ? describeDecision(step.action) : ''] : [];
+  const paused = kind === 'paused' && reason ? strings.overlay.pausedBy[reason] : '';
+  return (paused ? [paused, lines[1] ?? ''] : lines).filter(Boolean);
+}
+
+function Bar({ api, view }: { api: OverlayApi; view: RunView }) {
+  const { step } = view;
+  const paused = view.kind === 'paused';
+  const [first, second] = barLines(view);
+  return (
+    <section className="float bar" role="status">
+      <div className="bar-text">
+        <p className="one-line">
+          {strings.overlay[view.kind]} ({step?.step ?? view.index + 1}/{view.total})
+          {step && ` · ${formatCost(step.total_cost_usd)}`}
+        </p>
+        {first && (
+          <p className="one-line bar-now" dir="auto" title={first}>
+            {first}
+          </p>
+        )}
+        {second && (
+          <p className="one-line" dir="auto" title={second}>
+            {second}
+          </p>
+        )}
+      </div>
+      {paused && (
+        <button
+          type="button"
+          className="btn main"
+          onClick={() => {
+            api.resumeRun();
+          }}
+        >
+          {strings.overlay.resume}
+        </button>
+      )}
+      {/* Moving the mouse here already pauses. So Resume never takes this button's place:
+          a click meant for Pause must not resume. */}
+      {view.kind !== 'asking' && (
+        <button
+          type="button"
+          className="btn soft"
+          disabled={paused}
+          onClick={() => {
+            api.pauseRun();
+          }}
+        >
+          {paused ? strings.overlay.paused : strings.overlay.pause}
+        </button>
+      )}
+      <StopButton api={api} />
     </section>
   );
 }
@@ -96,26 +156,5 @@ export function Overlay({ api }: { api: OverlayApi }) {
   if (view.kind === 'confirming') {
     return <ConfirmDialog key={view.request.id} api={api} request={view.request} />;
   }
-  const paused = view.kind === 'paused';
-  return (
-    <section className={`overlay overlay-${view.kind}`} role="status">
-      <h1>
-        {strings.overlay[view.kind]} ({view.index + 1}/{view.total})
-      </h1>
-      {paused && view.reason && <p>{strings.overlay.pausedBy[view.reason]}</p>}
-      <div className="overlay-buttons">
-        {paused && (
-          <button
-            type="button"
-            onClick={() => {
-              api.resumeRun();
-            }}
-          >
-            {strings.overlay.resume}
-          </button>
-        )}
-        <StopButton api={api} />
-      </div>
-    </section>
-  );
+  return <Bar api={api} view={view} />;
 }

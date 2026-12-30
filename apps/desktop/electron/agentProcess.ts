@@ -41,16 +41,22 @@ export function agentPythonPath(repoRoot: string): string {
   return join(repoRoot, 'agent', '.venv', 'Scripts', 'python.exe');
 }
 
-/** Environment for the agent: ours, plus the port, minus any dev token. */
-export function agentEnv(env: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
+/** Environment for the agent: ours, the app settings and the port, minus any dev token. */
+export function agentEnv(
+  env: NodeJS.ProcessEnv,
+  port: number,
+  settings: Record<string, string> = {},
+): NodeJS.ProcessEnv {
   const kept = Object.entries(env).filter(([key]) => key !== DEV_TOKEN_ENV);
-  return { ...Object.fromEntries(kept), AGENT_PORT: String(port) };
+  return { ...Object.fromEntries(kept), ...settings, AGENT_PORT: String(port) };
 }
 
 export interface LaunchOptions {
   repoRoot: string;
   port: number;
   token: string;
+  /** From the Settings page, as environment variables. */
+  settings: Record<string, string>;
   onExit(code: number | null): void;
 }
 
@@ -62,7 +68,7 @@ export function launchAgent(options: LaunchOptions): ChildProcess | null {
   }
   const child = spawn(python, ['-u', '-m', 'agent.main', '--token-stdin'], {
     cwd: join(options.repoRoot, 'agent'),
-    env: agentEnv(process.env, options.port),
+    env: agentEnv(process.env, options.port, options.settings),
     stdio: ['pipe', 'inherit', 'inherit'],
     windowsHide: true,
   });

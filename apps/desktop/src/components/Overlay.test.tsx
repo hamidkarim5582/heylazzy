@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OverlayView } from '../shared/ipc';
-import type { ConfirmRequest } from '../shared/protocol';
+import type { ConfirmRequest, TaskStep } from '../shared/protocol';
 import { ALLOW_DELAY_MS, Overlay } from './Overlay';
 
 const REQUEST: ConfirmRequest = {
@@ -26,6 +26,7 @@ async function show(view: OverlayView) {
     },
     answerConfirm: vi.fn(),
     stopRun: vi.fn(() => Promise.resolve({ how: 'stopped' as const, ms: 1 })),
+    pauseRun: vi.fn(),
     resumeRun: vi.fn(),
   };
   const { container } = render(<Overlay api={api} />);
@@ -104,16 +105,51 @@ describe('confirmation', () => {
 
 describe('run state', () => {
   it('offers Stop while running and Resume only when paused', async () => {
-    const running: OverlayView = { kind: 'running', index: 0, total: 2, reason: null };
+    const running: OverlayView = { kind: 'running', index: 0, total: 2, reason: null, step: null };
     const { api, change, container } = await show(running);
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    fireEvent.click(button(/^Pause$/));
+    expect(api.pauseRun).toHaveBeenCalledOnce();
     fireEvent.click(button(/Stop/));
     expect(api.stopRun).toHaveBeenCalledOnce();
-    change({ kind: 'paused', index: 1, total: 2, reason: 'mouse' });
+    change({ kind: 'paused', index: 1, total: 2, reason: 'mouse', step: null });
     expect(screen.getByText('You moved the mouse.')).toBeTruthy();
+    // Reaching for Pause already pauses: that click must find a dead button, never Resume.
+    const names = screen.getAllByRole('button').map((element) => element.textContent);
+    expect(names).toEqual(['Resume', 'Paused', 'Stop']);
+    expect(button(/^Paused$/).disabled).toBe(true);
     fireEvent.click(button(/Resume/));
     expect(api.resumeRun).toHaveBeenCalledOnce();
     change(null);
     expect(container.textContent).toBe('');
+  });
+
+  it('shows the step, its reason and the cost of a task', async () => {
+    const step: TaskStep = {
+      type: 'task_step',
+      step: 3,
+      phase: 'acting',
+      program: 'notepad.exe',
+      window: 'Untitled - Notepad',
+      elements: 12,
+      suspicious: false,
+      action: { type: 'press_key', key: 'enter' },
+      note: 'Start a new line.',
+      outcome: null,
+      risk: null,
+      rule: null,
+      verified: null,
+      step_cost_usd: 0.01,
+      total_cost_usd: 0.0312,
+    };
+    const view = { index: 2, total: 25, reason: null, step };
+    const { change, container } = await show({ kind: 'running', ...view });
+    expect(container.textContent).toContain('Working (3/25) · $0.0312');
+    expect(screen.getByText('Start a new line.')).toBeTruthy();
+    expect(screen.getByText('Press key enter')).toBeTruthy();
+    change({ kind: 'asking', ...view });
+    expect(screen.getByText('Please answer in the HeyLazzy window.')).toBeTruthy();
+    expect(button(/Stop/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Pause/ })).toBeNull();
   });
 });

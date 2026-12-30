@@ -1,8 +1,10 @@
-"""Runs a list of actions: classify -> confirm -> act, with stop and pause at every point.
+"""Runs actions: classify -> confirm -> act, with stop and pause at every point.
 
-The debug panel uses it in M3; the agent loop will use it from M4. One run at a time. Each
-action must finish before the next starts, and the first one that is not done (denied,
-blocked, failed) ends the run.
+A run is a `session`: the input hooks and the stop flag live as long as it does. The agent
+loop opens one session per task and calls `act` for each step and `wait` for everything
+else it waits for (a capture, the model), so stop and pause work there too. The debug panel
+uses `run`, a session for a fixed list that ends at the first action that is not done.
+One session at a time.
 
 - Stop ends every waiting state at once. A worker thread stuck inside another app is given
   up; it can never send input afterwards (`control.Phase`).
@@ -22,12 +24,12 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypeVar
 
 from agent.actions.control import PauseReason, Phase, RunControl, Stopped
-from agent.actions.executor import Executor, Inspection
+from agent.actions.executor import Executor, Inspection, RunFacts
 from agent.actions.schema import Action, TypeText, Wait
 from agent.actions.targets import ActionError, CaptureSnapshot, FailureCode
 from agent.actions.user_input import HookError, HookThread, InputFilter, InputHooks
@@ -46,7 +48,7 @@ TICK_S = 0.05
 
 Outcome = Literal["done", "unconfirmed", "denied", "confirm_timeout", "blocked", "stopped",
                   "not_run"] | FailureCode  # fmt: skip
-RunState = Literal["running", "confirming", "paused", "idle"]
+RunState = Literal["running", "confirming", "asking", "paused", "idle"]
 T = TypeVar("T")
 
 
@@ -139,6 +141,12 @@ class ActionRunner:
         await self._finished.wait()
         return True
 
+    def pause(self) -> None:
+        """The Pause button. An open question already waits for the user, so not then."""
+        state = self._reported[0] if self._reported else "running"
+        if self._control is not None and state not in ("confirming", "asking"):
+            self._control.pause("button")
+
     async def resume(self) -> None:
         """Continue a paused run once the user's hands are off mouse and keyboard."""
         control, events = self._control, self._filter
@@ -157,9 +165,9 @@ class ActionRunner:
         finally:
             self._resuming = False
 
-    async def run(
-        self, actions: Sequence[Action], snapshot: CaptureSnapshot | None, listener: RunListener
-    ) -> list[ActionOutcome]:
+    @contextlib.asynccontextmanager
+    async def session(self, listener: RunListener) -> AsyncIterator[None]:
+        """Raises ActionError("input_monitor_failed") if user input cannot be watched."""
         if self.active:
             raise RuntimeError("a run is already active")
         self._finished.clear()
@@ -172,78 +180,121 @@ class ActionRunner:
         control = self._control = RunControl(changed)
         events = self._filter = InputFilter(control.pause)
         self._executor.on_move = events.own_move
-        self._listener, self._reported = listener, None
+        self._listener, self._reported, self._index = listener, None, 0
         hooks = self._hooks(events)
-        outcomes: list[ActionOutcome] = []
         try:
             try:
                 await asyncio.to_thread(hooks.start)
-            except HookError:
+            except HookError as exc:
                 log.warning("input hooks could not be installed; run refused")
-                outcomes.append(ActionOutcome(actions[0].type, "input_monitor_failed"))
-            else:
-                await self._run_all(actions, snapshot, outcomes)
+                raise ActionError("input_monitor_failed") from exc
+            yield
         finally:
             control.stop()  # nothing of this run may act any more
             events.disarm()
             hooks.stop()
             self._control = self._filter = None
             self._finished.set()
-        outcomes += [ActionOutcome(a.type, "not_run") for a in actions[len(outcomes) :]]
-        with contextlib.suppress(Exception):  # the app may be gone
-            await listener.state("idle", self._index, None)
-        return outcomes
+            with contextlib.suppress(Exception):  # the app may be gone
+                await listener.state("idle", self._index, None)
 
-    # --- one run ---
+    async def run(
+        self, actions: Sequence[Action], snapshot: CaptureSnapshot | None, listener: RunListener
+    ) -> list[ActionOutcome]:
+        outcomes: list[ActionOutcome] = []
+        try:
+            async with self.session(listener):
+                for index, action in enumerate(actions):
+                    outcomes.append(await self.act(action, snapshot, index))
+                    if outcomes[-1].outcome != "done":
+                        break
+        except ActionError as exc:
+            outcomes.append(ActionOutcome(actions[0].type, exc.code))
+        return outcomes + [ActionOutcome(a.type, "not_run") for a in actions[len(outcomes) :]]
 
-    async def _run_all(
+    # --- inside a session ---
+
+    @property
+    def interruptions(self) -> int:
+        """How often the user has taken over in this session."""
+        return self._control.pauses if self._control is not None else 0
+
+    async def act(
         self,
-        actions: Sequence[Action],
+        action: Action,
         snapshot: CaptureSnapshot | None,
-        outcomes: list[ActionOutcome],
-    ) -> None:
-        for index, action in enumerate(actions):
-            self._index = index
-            started = time.perf_counter()
-            inspection: Inspection | None = None
-            verified: bool | None = None
-            outcome: Outcome
-            try:
-                await self._settle()
-                await self._report("running")
-                recent = self._recent_text()
-                inspection = await self._inspect(action, snapshot, recent)
-                outcome = await self._decide(action, inspection)
-                if outcome == "done":
-                    outcome, verified = await self._perform(action, snapshot, recent, inspection)
-            except Stopped:
-                outcome = "stopped"
-            except ActionError as exc:
-                outcome = exc.code
-            except Exception as exc:
-                log.error("action %s failed: %s", action.type, type(exc).__name__)
-                outcome = "action_failed"
-            decision = inspection.decision if inspection else None
-            elapsed = round((time.perf_counter() - started) * 1000, 1)
-            outcomes.append(
-                ActionOutcome(
-                    action.type,
-                    outcome,
-                    decision.risk if decision else None,
-                    decision.rule if decision else None,
-                    verified,
-                    elapsed,
-                )
-            )
-            log.info("action %s: %s (%s)", action.type, outcome, decision.rule if decision else "-")
-            if outcome != "done":
-                return
+        index: int,
+        *,
+        suspicious_screen: bool = False,
+    ) -> ActionOutcome:
+        """One action, from classification to verification. Never raises: see `outcome`."""
+        self._index = index
+        started = time.perf_counter()
+        inspection: Inspection | None = None
+        verified: bool | None = None
+        outcome: Outcome
+        try:
+            await self._settle()
+            await self._report("running")
+            facts = RunFacts(self._recent_text(), suspicious_screen)
+            inspection = await self._inspect(action, snapshot, facts)
+            outcome = await self._decide(action, inspection)
+            if outcome == "done":
+                outcome, verified = await self._perform(action, snapshot, facts, inspection)
+        except Stopped:
+            outcome = "stopped"
+        except ActionError as exc:
+            outcome = exc.code
+        except Exception as exc:
+            log.error("action %s failed: %s", action.type, type(exc).__name__)
+            outcome = "action_failed"
+        decision = inspection.decision if inspection else None
+        log.info("action %s: %s (%s)", action.type, outcome, decision.rule if decision else "-")
+        return ActionOutcome(
+            action.type,
+            outcome,
+            decision.risk if decision else None,
+            decision.rule if decision else None,
+            verified,
+            round((time.perf_counter() - started) * 1000, 1),
+        )
+
+    async def wait(self, work: Callable[[], Awaitable[T]], limit_s: float, index: int) -> T:
+        """Do `work` (a capture, the model). Stop raises Stopped at once and cancels it.
+
+        It starts only while the run is not paused. If the user takes over meanwhile, this
+        returns only after they resumed.
+        """
+        self._index = index
+        await self._settle()
+        await self._report("running")
+        await self._until_resumed()
+        task = asyncio.ensure_future(work())
+        try:
+            result = await self._until_stopped(task, limit_s)
+            await self._until_resumed()
+            return result
+        finally:
+            task.cancel()
+
+    async def ask(self, question: Awaitable[T], limit_s: float) -> T:
+        """Await the user's answer. Their mouse and keyboard are free meanwhile."""
+        control, events = self._control, self._filter
+        assert control is not None and events is not None
+        events.disarm()
+        control.resume()
+        await self._report("asking")
+        task = asyncio.ensure_future(question)
+        try:
+            return await self._until_stopped(task, limit_s)
+        finally:
+            task.cancel()
 
     async def _inspect(
-        self, action: Action, snapshot: CaptureSnapshot | None, recent: str
+        self, action: Action, snapshot: CaptureSnapshot | None, facts: RunFacts
     ) -> Inspection:
         def work(phase: Phase) -> Inspection:
-            return self._executor.inspect(phase, action, snapshot, recent)
+            return self._executor.inspect(phase, action, snapshot, facts)
 
         return await self._in_thread(work, ACTION_LIMIT_S)
 
@@ -292,7 +343,7 @@ class ActionRunner:
         self,
         action: Action,
         snapshot: CaptureSnapshot | None,
-        recent: str,
+        facts: RunFacts,
         inspection: Inspection,
     ) -> tuple[Outcome, bool | None]:
         if isinstance(action, TypeText):  # remembered even if it ends up half typed
@@ -301,7 +352,7 @@ class ActionRunner:
 
         def work(phase: Phase) -> bool | None:
             phases.append(phase)
-            return self._executor.perform(phase, action, snapshot, recent, inspection)
+            return self._executor.perform(phase, action, snapshot, facts, inspection)
 
         try:
             return "done", await self._in_thread(work, self._time_limit(action))
@@ -346,6 +397,18 @@ class ActionRunner:
             last = now
             if used >= limit_s:
                 raise TimeoutError
+
+    async def _until_resumed(self) -> None:
+        control = self._control
+        assert control is not None
+        while control.paused:
+            if control.stopped:
+                raise Stopped
+            await self._report_pause()
+            await asyncio.sleep(TICK_S / 2)
+        if control.stopped:
+            raise Stopped
+        await self._report_pause()
 
     async def _in_thread(self, work: Callable[[Phase], T], limit_s: float) -> T:
         control = self._control

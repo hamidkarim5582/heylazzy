@@ -11,8 +11,11 @@ import type {
   HeyLazzyApi,
   OverlayView,
   RunOutcome,
+  SaveSettingsResult,
   StopOutcome,
+  TaskOutcome,
 } from '../src/shared/ipc';
+import type { ModelInfo, TaskStep, UserQuestion } from '../src/shared/protocol';
 
 function isOutcome(value: unknown): value is { ok: boolean } {
   return typeof value === 'object' && value !== null && 'ok' in value;
@@ -49,6 +52,9 @@ const api: HeyLazzyApi = {
     return isOutcome(outcome) ? (outcome as RunOutcome) : { ok: false, error: 'failed' };
   },
   stopRun: async () => (await ipcRenderer.invoke(IPC.stopRun)) as StopOutcome,
+  pauseRun: () => {
+    ipcRenderer.send(IPC.pauseRun);
+  },
   resumeRun: () => {
     ipcRenderer.send(IPC.resumeRun);
   },
@@ -60,6 +66,30 @@ const api: HeyLazzyApi = {
   answerConfirm: (id, allow) => {
     ipcRenderer.send(IPC.answerConfirm, id, allow);
   },
+  getModel: async () => (await ipcRenderer.invoke(IPC.getModel)) as ModelInfo | null,
+  onModel: (listener) =>
+    subscribe(IPC.model, (model) => {
+      listener(model as ModelInfo | null);
+    }),
+  async runTask(task, script) {
+    const outcome: unknown = await ipcRenderer.invoke(IPC.runTask, task, script);
+    return isOutcome(outcome) ? (outcome as TaskOutcome) : { ok: false, error: 'failed' };
+  },
+  onTaskStep: (listener) =>
+    subscribe(IPC.taskStep, (step) => {
+      listener(step as TaskStep);
+    }),
+  onQuestion: (listener) =>
+    subscribe(IPC.question, (question) => {
+      listener(question as UserQuestion | null);
+    }),
+  answerQuestion: (id, text) => {
+    ipcRenderer.send(IPC.answerQuestion, id, text);
+  },
+  confirmAccount: async (account) =>
+    (await ipcRenderer.invoke(IPC.confirmAccount, account)) === true,
+  saveSettings: async (patch) =>
+    (await ipcRenderer.invoke(IPC.saveSettings, patch)) as SaveSettingsResult,
 };
 
 contextBridge.exposeInMainWorld('heylazzy', api);

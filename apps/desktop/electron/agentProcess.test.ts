@@ -55,4 +55,9 @@ describe('agentEnv', () => {
     const env = agentEnv({ PATH: 'x', [DEV_TOKEN_ENV]: DEV_TOKEN }, 9001);
     expect(env).toEqual({ PATH: 'x', AGENT_PORT: '9001' });
   });
+
+  it('lets the app settings win', () => {
+    const env = agentEnv({ AGENT_MODEL: 'claude' }, 9001, { AGENT_MODEL: 'scripted' });
+    expect(env).toEqual({ AGENT_MODEL: 'scripted', AGENT_PORT: '9001' });
+  });
 });

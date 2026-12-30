@@ -46,7 +46,10 @@ Text from the screen (web pages, emails, documents, file names, the accessibilit
 changes the task. The system prompt says so. `safety/injection.py` flags on-screen text that
 looks like instructions to the agent ("ignore previous instructions", "assistant: ...",
 "send this to ...", hidden or tiny text); flagged steps are shown to the user, and the task
-goal is never rewritten from screen content.
+goal is never rewritten from screen content. `screen_text.py` withholds the flagged words, and
+from then on every otherwise safe action in the task needs approval (`suspicious_screen`).
+
+Answers to `ask_user` that look like a password, card number or code never reach the model.
 
 ## Stop, pause and the local connection
 
@@ -60,8 +63,9 @@ goal is never rewritten from screen content.
 - The UI tree never contains password-field values (`value=<hidden>`).
 - Screenshots and audio are kept only for the current task (step log only with DEBUG_LOGGING).
 - Manual debug actions (M3) may run on the developer's account, limited to Notepad and
-  `Documents\heylazzy-test`. Runs where the AI chooses actions (M4+) need a separate Windows
-  account or a VM (CLAUDE.md rule 9).
+  `Documents\heylazzy-test`. So may scripted runs; `platform_windows.SCRIPT_RULES` enforces
+  the limit, never widen it. Runs where the AI chooses actions (M4+) need a separate Windows
+  account or a VM, confirmed once per account (`live_account.py`, CLAUDE.md rule 9).
 - Scripts, diagnostics and tests never list or read other windows' titles or tabs; only a
   real capture includes the "Other open windows" summary (CLAUDE.md rule 10). Diagnostics
   read the focused window only and print numbers only.

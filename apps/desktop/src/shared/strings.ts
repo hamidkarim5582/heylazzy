@@ -1,22 +1,34 @@
 // User-facing text, kept out of components so it can be translated later.
 import type { AgentStatus } from './agentStatus';
-import type { CaptureErrorCode, RunErrorCode, StopOutcome } from './ipc';
+import type {
+  AppSettings,
+  CaptureErrorCode,
+  RunErrorCode,
+  SaveSettingsResult,
+  StopOutcome,
+} from './ipc';
 import type {
   Action,
   ActionType,
   ConfirmRequest,
   KnownApp,
+  ModelAction,
   Outcome,
   PauseReason,
+  Phase,
+  Problem,
   Risk,
   Rule,
+  StepOutcome,
+  TaskEnd,
+  TaskStep,
   TreeStatus,
 } from './protocol';
 
 export const strings = {
   agentStatus: {
     connecting: 'Connecting to agent…',
-    connected: 'Agent connected',
+    connected: 'Ready',
     disconnected: 'Agent not connected',
     rejected: 'Agent refused the connection',
   } satisfies Record<AgentStatus, string>,
@@ -25,6 +37,49 @@ export const strings = {
     rejected:
       'Session token or version mismatch. Restart the app (and the agent, if started by hand).',
   } satisfies Partial<Record<AgentStatus, string>>,
+  nav: {
+    label: 'Main',
+    home: 'Home',
+    history: 'History',
+    settings: 'Settings',
+    developer: 'Developer',
+  },
+  history: {
+    title: 'History',
+    clear: 'Clear history',
+    kept: 'Kept until you close HeyLazzy. Pictures of your screen are never saved here.',
+    empty: 'No tasks yet. Start one from Home.',
+    again: 'Do it again',
+    practice: 'practice, no cost',
+  },
+  settings: {
+    title: 'Settings',
+    model: 'Who does the thinking',
+    modelHint: 'Practice replays example scripts. It is free and uses no AI.',
+    models: {
+      scripted: 'Practice (no AI)',
+      claude: 'Claude',
+    } satisfies Record<NonNullable<AppSettings['model']>, string>,
+    budget: 'Most a task may cost',
+    budgetHint: 'I stop before a step that could go over this.',
+    less: 'Lower the limit',
+    more: 'Raise the limit',
+    animations: 'Animations',
+    animationsHint: 'The moving background. It always rests while you use another program.',
+    on: 'On',
+    off: 'Off',
+    talk: 'Hold to talk',
+    talkHint: 'Arrives with voice. It will work from any program.',
+    talkKeys: 'Ctrl + Space',
+    stop: 'Stop everything',
+    stopHint: 'Always on. It cannot be turned off.',
+    stopKeys: 'Ctrl + Alt + S',
+    problems: {
+      busy: 'Not changed: a task is running. Stop it first.',
+      manual: 'Not changed: the agent was started by hand, so change this in its terminal.',
+      failed: 'Not changed: the settings could not be saved.',
+    } satisfies Record<Exclude<SaveSettingsResult, 'ok'>, string>,
+  },
   capture: {
     title: 'Perception debug',
     captureNow: 'Capture screen',
@@ -52,12 +107,16 @@ export const strings = {
   overlay: {
     running: 'Working',
     paused: 'Paused',
+    asking: 'HeyLazzy has a question',
+    askingHint: 'Please answer in the HeyLazzy window.',
     pausedBy: {
       mouse: 'You moved the mouse.',
       keyboard: 'You used the keyboard.',
+      button: 'You pressed Pause.',
     } satisfies Record<PauseReason, string>,
     stop: 'Stop',
     stopHint: 'Ctrl+Alt+S',
+    pause: 'Pause',
     resume: 'Resume',
     confirmTitle: 'Allow this action?',
     allow: 'Allow',
@@ -142,6 +201,8 @@ export const strings = {
     possible_code: 'This number could be a one-time code or PIN.',
     changes_value: 'This may change a value or selection.',
     sensitive_program: 'This program can change the computer.',
+    suspicious_screen:
+      'The screen shows text that tries to give HeyLazzy orders. Allow only what you asked for.',
     unknown_program: 'HeyLazzy does not know this program yet.',
     unknown_target: 'HeyLazzy does not know what this does.',
     unknown_key: 'HeyLazzy does not know what this key does here.',
@@ -177,6 +238,98 @@ export const strings = {
     input_monitor_failed:
       'The input hook was refused, so nothing was run (see "Antivirus and the input hook" in the README)',
   } satisfies Record<Outcome, string>,
+  task: {
+    title: 'What should I do for you?',
+    placeholder: 'Type a task in English or Urdu',
+    practicePlaceholder: 'Pick an example below',
+    task: 'Your task',
+    ideasTitle: 'Try one of these',
+    ideas: [
+      { task: 'Open Notepad and write a greeting', where: 'Notepad' },
+      { task: 'Downloads folder kholo', where: 'File Explorer' },
+      { task: 'Notepad mein kal ki list likho', where: 'Notepad' },
+    ],
+    promise: 'I ask before I send, delete, buy or replace anything. Move your mouse to pause me.',
+    talk: 'Talk',
+    talkLater: 'Voice arrives in the next milestone. For now, please type or pick an example.',
+    noScripts: 'No usable scripts were found in agent/scripts. The terminal says why.',
+    start: 'Start',
+    working: 'Working…',
+    liveModel: (name: string, budget: string, steps: number): string =>
+      `Press Enter to start. Model: ${name} · stops at ${budget} or ${String(steps)} steps`,
+    scriptedModel: 'Practice mode: steps come from an example script. No AI and no cost.',
+    simulated: 'simulated',
+    stepCount: (steps: number): string => `${String(steps)} ${steps === 1 ? 'step' : 'steps'}`,
+    tokenCount: (tokens: number): string => `${String(tokens)} tokens`,
+    accountTitle: 'Is this the separate test account?',
+    accountText: (account: string): string =>
+      `An AI will use the mouse and keyboard of the Windows account “${account}”. During development this must be a separate test account without your own files and sign-ins (docs/live-test-account.md).`,
+    accountCheck: (account: string): string => `“${account}” is my separate test account`,
+    accountConfirm: 'Confirm',
+    accountFailed: 'The confirmation could not be saved. Restart the app and try again.',
+    questionTitle: 'HeyLazzy asks',
+    answer: 'Answer',
+    endTask: 'End task',
+    secretHint:
+      'Do not type it here. Enter it yourself in the other program, then come back and press the button.',
+    secretDone: 'I have entered it',
+    refusedHint:
+      'Your answer looked like a password, card number or code, so it was thrown away. Never give these to HeyLazzy.',
+    step: 'Step',
+    saw: 'Saw',
+    decided: 'Decided',
+    did: 'Did',
+    elements: 'elements',
+    suspicious: 'This screen contains text that tries to give HeyLazzy orders. It is ignored.',
+    actions: {
+      ask_user: 'Ask you',
+      done: 'Finish',
+    },
+    phases: {
+      looking: 'Looking at the screen…',
+      thinking: 'Thinking…',
+      acting: 'Acting…',
+      finished: 'Finished',
+    } satisfies Record<Phase, string>,
+    outcomes: {
+      invalid_action: 'The model asked for something that cannot be done',
+      answered: 'You answered',
+      user_took_over: 'Not done: you used the mouse or keyboard, so it looks again',
+    } satisfies Record<Exclude<StepOutcome, Outcome>, string>,
+    ends: {
+      done: 'Task finished',
+      stopped: 'Stopped by you',
+      step_limit: 'Stopped: the task needed too many steps',
+      too_many_failures: 'Stopped: three steps in a row did not work',
+      budget: 'Stopped: the next step could have gone over the budget for one task',
+      no_answer: 'Ended: the question was not answered',
+      model_error: 'Stopped: the model could not go on',
+      capture_failed: 'Stopped: the screen could not be read',
+      input_monitor_failed:
+        'Not started: the input hook was refused (see "Antivirus and the input hook" in the README)',
+      internal_error: 'Stopped: something went wrong in the agent',
+      not_started: 'Not started',
+    } satisfies Record<TaskEnd, string>,
+    problems: {
+      missing_api_key:
+        'There is no API key. Add ANTHROPIC_API_KEY to the .env file in the project folder and restart the app, or choose Practice in Settings to try it without an AI.',
+      model_not_available: 'This model is not built yet. Choose Practice or Claude in Settings.',
+      account_not_confirmed: 'Please confirm first that this is the separate test account.',
+      unknown_script: 'Pick one of the examples.',
+      invalid_script: 'The script has a mistake. The terminal says where.',
+      busy: 'Something else is still running.',
+      empty_task: 'Please write what HeyLazzy should do.',
+      bad_api_key: 'Anthropic did not accept the API key. Check ANTHROPIC_API_KEY in .env.',
+      no_credit: 'The Anthropic account has no credit left.',
+      rate_limited: 'The AI service is busy or your limit is reached. Try again in a minute.',
+      offline: 'The AI service could not be reached. Check the internet connection.',
+      refused: 'The AI declined to continue with this task.',
+      model_failed: 'The AI service answered with an error.',
+      script_wrong_window:
+        'The window this script needs was not in front. Open it, go back to HeyLazzy and start again.',
+      script_target_missing: 'The script did not find what it wanted to use in the window.',
+    } satisfies Record<Problem, string>,
+  },
 } as const;
 
 export interface CaptureStatsText {
@@ -236,4 +389,62 @@ function describeAction(action: Action, request: ConfirmRequest): string {
 export function describeConfirmation(request: ConfirmRequest): string {
   const where = request.program ? ` in ${request.program}` : '';
   return `${describeAction(request.action, request)}${where}`;
+}
+
+export function formatBudget(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+export function formatCost(usd: number): string {
+  return `$${usd.toFixed(4)}`;
+}
+
+function describeTarget(action: ModelAction): string {
+  if (!('target' in action) || !action.target) return '';
+  const { target } = action;
+  return 'element' in target
+    ? ` [${String(target.element)}]`
+    : ` (${String(Math.round(target.x))}, ${String(Math.round(target.y))})`;
+}
+
+/** What a step decided to do, in a few words. */
+export function describeDecision(action: ModelAction): string {
+  switch (action.type) {
+    case 'ask_user':
+      return `${strings.task.actions.ask_user}: ${quoted(action.question)}`;
+    case 'done':
+      return strings.task.actions.done;
+    case 'type_text':
+      return `${strings.actions.types.type_text} ${quoted(action.text)}${describeTarget(action)}`;
+    case 'press_key':
+      return `${strings.actions.types.press_key} ${action.key}`;
+    case 'hotkey':
+      return `${strings.actions.types.hotkey} ${action.keys.join('+')}`;
+    case 'open_app':
+      return `${strings.actions.types.open_app}: ${strings.actions.apps[action.app]}`;
+    case 'wait':
+      return `${strings.actions.types.wait} ${String(action.seconds)} s`;
+    default:
+      return `${strings.actions.types[action.type]}${describeTarget(action)}`;
+  }
+}
+
+/** What became of a step's action. */
+export function describeStepResult(step: TaskStep): string {
+  if (!step.outcome) return strings.task.phases[step.phase];
+  const outcomes: Record<StepOutcome, string> = { ...strings.outcomes, ...strings.task.outcomes };
+  const parts = [outcomes[step.outcome]];
+  if (step.risk && step.risk !== 'safe') parts.push(strings.risks[step.risk]);
+  if (step.rule && step.rule !== 'safe') parts.push(strings.rules[step.rule]);
+  if (step.verified !== null) {
+    parts.push(step.verified ? strings.actions.verified : strings.actions.notVerified);
+  }
+  return parts.join(' · ');
+}
+
+/** The window a step saw. */
+export function describeScreen(step: TaskStep): string {
+  if (!step.program) return strings.task.phases[step.phase];
+  const size = `${String(step.elements)} ${strings.task.elements}`;
+  return `${quoted(step.window)} (${step.program}, ${size})`;
 }

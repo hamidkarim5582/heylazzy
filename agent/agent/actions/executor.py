@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agent.actions.apps import AppLauncher, LaunchError
 from agent.actions.control import PauseRequested, Phase
@@ -47,6 +47,14 @@ CHARACTER_DELAY_S = 0.008
 FOCUS_WAIT_S = 0.4
 SETTLE_S = 0.1
 FOCUS_CHECK_EVERY = 25  # characters
+
+
+@dataclass(frozen=True)
+class RunFacts:
+    """What earlier steps of the run mean for the policy."""
+
+    recent_text: str = field(default="", repr=False)
+    suspicious_screen: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,43 +108,50 @@ class Executor:
     # --- step 1: find and classify ---
 
     def inspect(
-        self, phase: Phase, action: Action, snapshot: CaptureSnapshot | None, recent_text: str
+        self, phase: Phase, action: Action, snapshot: CaptureSnapshot | None, facts: RunFacts
     ) -> Inspection:
         while True:
             try:
                 with self._screen.thread_context():
-                    return self._look(phase, action, snapshot, recent_text)[0]
+                    return self._look(phase, action, snapshot, facts)[0]
             except PauseRequested:
                 phase.wait_for_resume()
 
     def _look(
-        self, phase: Phase, action: Action, snapshot: CaptureSnapshot | None, recent_text: str
+        self, phase: Phase, action: Action, snapshot: CaptureSnapshot | None, facts: RunFacts
     ) -> tuple[Inspection, LiveTarget | None]:
         phase.check()
         if isinstance(action, Wait | OpenApp):
-            return Inspection(classify(action, ActionContext())), None
+            context = ActionContext(suspicious_screen=facts.suspicious_screen)
+            return Inspection(classify(action, context)), None
         if snapshot is None:
             raise ActionError("no_capture")
         finder = TargetFinder(self._screen, snapshot)
         target = None if isinstance(action, PressKey | Hotkey) else action.target
         window = finder.window() if target is None else finder.window_of(target)
         if self._is_own(window):  # decided before touching anything
-            return self._classified(action, window, None, recent_text), None
+            return self._classified(action, window, None, facts), None
         finder.activate(window)
         if target is None:
             found = finder.focused(window)
         else:
             found = finder.locate(target, anything_inside=isinstance(action, Scroll))
-        return self._classified(action, window, found, recent_text), found
+        return self._classified(action, window, found, facts), found
 
     def _is_own(self, window: WindowFacts) -> bool:
         return window.pid == self.app_pid
 
     def _classified(
-        self, action: Action, window: WindowFacts, found: LiveTarget | None, recent_text: str
+        self, action: Action, window: WindowFacts, found: LiveTarget | None, facts: RunFacts
     ) -> Inspection:
         element = found.facts if found is not None else None
-        context = ActionContext(window.program, self._is_own(window), element, recent_text)
+        context = ActionContext(
+            window.program,
+            self._is_own(window),
+            element,
+            facts.recent_text,
+            facts.suspicious_screen,
+        )
         return Inspection(classify(action, context), window.program, element)
 
     # --- step 2: check again and act ---
@@ -146,7 +161,7 @@ class Executor:
         phase: Phase,
         action: Action,
         snapshot: CaptureSnapshot | None,
-        recent_text: str,
+        facts: RunFacts,
         cleared: Inspection,
     ) -> bool | None:
         """Returns whether the result could be verified (None: nothing to check here)."""
@@ -154,11 +169,11 @@ class Executor:
         while True:
             try:
                 with self._screen.thread_context():
-                    now, found = self._look(phase, action, snapshot, recent_text)
+                    now, found = self._look(phase, action, snapshot, facts)
                     if now.identity != cleared.identity or now.decision != cleared.decision:
                         raise ActionError("target_changed")
                     if isinstance(action, TypeText):
-                        return self._type(phase, action, found, recent_text, cleared, typing)
+                        return self._type(phase, action, found, facts, cleared, typing)
                     self._act(phase, action, found)
                     return None
             except PauseRequested:
@@ -228,7 +243,7 @@ class Executor:
         phase: Phase,
         action: TypeText,
         found: LiveTarget | None,
-        recent_text: str,
+        facts: RunFacts,
         cleared: Inspection,
         typing: _Typing,
     ) -> bool | None:
@@ -236,7 +251,7 @@ class Executor:
             raise ActionError("focus_failed")
         if action.target is not None:
             self._focus(phase, action, found, typing)
-        field = self._check_focused_field(action, found, recent_text, cleared)
+        field = self._check_focused_field(action, found, facts, cleared)
         if typing.field is not None and field != typing.field:
             raise ActionError("focus_changed")
         typing.field = field
@@ -282,13 +297,13 @@ class Executor:
             raise ActionError("focus_failed")
 
     def _check_focused_field(
-        self, action: TypeText, found: LiveTarget, recent_text: str, cleared: Inspection
+        self, action: TypeText, found: LiveTarget, facts: RunFacts, cleared: Inspection
     ) -> RuntimeId:
         """The element that really gets the keys must pass the policy too."""
         focused = TargetFinder.read_focused(self._screen, found.window)
         if focused is None:
             raise ActionError("focus_failed")
-        decision = self._classified(action, found.window, focused, recent_text).decision
+        decision = self._classified(action, found.window, focused, facts).decision
         worse = decision.risk is not Risk.SAFE and cleared.decision.risk is Risk.SAFE
         if decision.risk is Risk.BLOCKED or worse:
             raise ActionError("target_changed")

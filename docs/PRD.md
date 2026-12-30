@@ -81,5 +81,5 @@ per-session token; no secrets in Git; no stored screenshots/audio beyond the tas
 
 ## Open questions
 
-Tracked at the bottom of `CLAUDE.md` (final name, Deepgram Urdu quality, computer-use tool
-version string).
+Tracked at the bottom of `CLAUDE.md` (final name, Deepgram Urdu quality, cost
+per task).
